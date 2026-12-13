@@ -1,0 +1,337 @@
+/**
+ * 电视遥控器焦点导航。
+ *
+ * WebView 里方向键默认什么都不做（Android WebView 没有空间导航），所以这一层自己算：
+ * 收集所有「可点元素」的矩形，按方向筛掉不在那一侧的，再用「主轴距离 + 2×副轴偏移」
+ * 挑最近的下一站。不用 DOM 顺序——瀑布流 / 网格里 DOM 顺序和视觉顺序经常不是一回事。
+ *
+ * 焦点本身用 class（`.tv-focus`）画，不动原生 focus，避免 WebView 自己那套焦点行为插一脚；
+ * 只有输入框才真的 focus()（要弹软键盘打字）。
+ */
+type Dir = 'up' | 'down' | 'left' | 'right'
+
+const CANDIDATES = [
+  'a[href]',
+  'button:not([disabled])',
+  'input:not([disabled])',
+  'select:not([disabled])',
+  'textarea:not([disabled])',
+  '[role="tab"]',
+  '.vod-card',
+  '.episode',
+  '.source-chip'
+].join(',')
+
+let cur: HTMLElement | null = null
+let cache: { at: number; list: HTMLElement[] } = { at: 0, list: [] }
+/** 键盘模式：只有按键时才画焦点框，手指点的时候不画 */
+let keyMode = false
+
+/** 播放页把自己的操作挂进来，遥控器按键就能直接控播 */
+export interface TvPlayerOps {
+  toggle(): void
+  seek(delta: number): void
+}
+let playerOps: TvPlayerOps | null = null
+
+export function setTvPlayerOps(ops: TvPlayerOps | null): void {
+  playerOps = ops
+}
+
+function visible(el: HTMLElement): boolean {
+  const r = el.getBoundingClientRect()
+  if (r.width < 6 || r.height < 6) return false
+  if (r.bottom < -40 || r.top > window.innerHeight + 40) return false
+  const cs = getComputedStyle(el)
+  if (cs.visibility === 'hidden' || cs.display === 'none') return false
+  return Number(cs.opacity || '1') > 0.08
+}
+
+/** 卡片内部的按钮不要单独成站，整张卡算一个 */
+function normalize(el: HTMLElement): HTMLElement {
+  const card = el.closest('.vod-card') as HTMLElement | null
+  if (card && card !== el) return card
+  return el
+}
+
+function collect(): HTMLElement[] {
+  const now = performance.now()
+  if (now - cache.at < 120 && cache.list.length) return cache.list
+  const out: HTMLElement[] = []
+  const seen = new Set<HTMLElement>()
+  document.querySelectorAll<HTMLElement>(CANDIDATES).forEach((raw) => {
+    const el = normalize(raw)
+    if (seen.has(el)) return
+    if (!visible(el)) return
+    seen.add(el)
+    out.push(el)
+  })
+  cache = { at: now, list: out }
+  return out
+}
+
+/** DOM 变了（切页、加载完一屏）就让缓存失效 */
+export function invalidateFocusCache(): void {
+  cache = { at: 0, list: [] }
+}
+
+function paint(el: HTMLElement | null): void {
+  if (cur && cur !== el) cur.classList.remove('tv-focus')
+  cur = el
+  if (!el) return
+  el.classList.add('tv-focus')
+  ensureVisible(el)
+}
+
+/**
+ * 只在真的露不出来时才滚，而且尽量少滚。
+ * 用 block:'center' 的话，从第一行按一下「下」就会把整页顶上去半屏，
+ * 看着像页面自己乱跳；这里先用 nearest，元素整个在屏幕外才居中。
+ */
+function ensureVisible(el: HTMLElement): void {
+  const r = el.getBoundingClientRect()
+  if (r.top >= 8 && r.bottom <= window.innerHeight - 8) return
+  const out = r.bottom < 0 || r.top > window.innerHeight
+  el.scrollIntoView({ block: out ? 'center' : 'nearest', inline: 'nearest' })
+}
+
+export function focusedElement(): HTMLElement | null {
+  return cur
+}
+
+/** 这些位置只是"垫底"的落脚点，出现主按钮 / 卡片时应该让位 */
+const WEAK = '.nav-item, .chip, a[href], button, .seg button'
+
+/**
+ * 数据是异步回来的：进详情页那一刻按钮还没渲染，焦点会先落在侧栏的「首页」上，
+ * 等播放键出现就没人管了——用户按第一下方向键是从侧栏开始的，很别扭。
+ * 所以页面稳定前多补几次：只要现在停的是垫底位置、而且用户还没动过遥控器，就重新落焦点。
+ */
+export function focusFirstIfWeak(): void {
+  const el = cur && document.contains(cur) ? cur : null
+  if (el && !el.matches(WEAK)) return
+  // 停在侧栏或分类 chip 上：主内容区里有播放键 / 卡片就让位；没有（设置、收藏这类页）就留着
+  if (el && el.matches('.nav-item, .chip') && !document.querySelector('.btn-primary, .vod-card')) {
+    return
+  }
+  focusFirst()
+}
+
+/** 焦点落到页面第一个可点元素（切页面时用） */
+export function focusFirst(): void {
+  invalidateFocusCache()
+  const list = collect()
+  if (!list.length) return
+  /*
+   * 优先级：主按钮 → 卡片 → 选集 → 换源 → 侧栏 → 分类 chip。
+   * 别一上来落在搜索框上——电视上谁都不想开机先看见一个空输入框。
+   */
+  const order = [
+    '.btn-primary',
+    '.vod-card',
+    '.episode',
+    '.source-chip',
+    '.nav-item',
+    '.chip',
+    'a[href]',
+    'button'
+  ]
+  for (const sel of order) {
+    const hit = list.find((el) => el.matches(sel))
+    if (hit) {
+      paint(hit)
+      return
+    }
+  }
+  paint(list[0])
+}
+
+function centerOf(el: HTMLElement): { x: number; y: number } {
+  const r = el.getBoundingClientRect()
+  return { x: r.left + r.width / 2, y: r.top + r.height / 2 }
+}
+
+export function moveFocus(dir: Dir): void {
+  keyMode = true
+  document.body.classList.add('tv-keys')
+  const list = collect()
+  if (!list.length) return
+  if (!cur || !document.contains(cur) || !visible(cur)) {
+    focusFirst()
+    return
+  }
+  const from = centerOf(cur)
+  let best: HTMLElement | null = null
+  let bestScore = Infinity
+  for (const el of list) {
+    if (el === cur) continue
+    const c = centerOf(el)
+    const dx = c.x - from.x
+    const dy = c.y - from.y
+    let main = 0
+    let side = 0
+    if (dir === 'left') {
+      if (dx > -8) continue
+      main = -dx
+      side = Math.abs(dy)
+    } else if (dir === 'right') {
+      if (dx < 8) continue
+      main = dx
+      side = Math.abs(dy)
+    } else if (dir === 'up') {
+      if (dy > -8) continue
+      main = -dy
+      side = Math.abs(dx)
+    } else {
+      if (dy < 8) continue
+      main = dy
+      side = Math.abs(dx)
+    }
+    // 斜后方的不算（副轴偏移超过主轴两倍就丢掉，免得左右移动时跳到下一行）
+    if (side > main * 2.2) continue
+    const score = main + side * 2
+    if (score < bestScore) {
+      bestScore = score
+      best = el
+    }
+  }
+  if (best) paint(best)
+}
+
+function activate(): void {
+  const el = cur
+  if (!el) {
+    focusFirst()
+    return
+  }
+  const tag = el.tagName.toLowerCase()
+  if (tag === 'input' || tag === 'textarea' || tag === 'select') {
+    el.focus()
+    return
+  }
+  el.click()
+  invalidateFocusCache()
+  // 点了之后页面可能整块换掉，稍后把焦点落到新页面的第一个可点上
+  window.setTimeout(() => {
+    if (!cur || !document.contains(cur)) focusFirst()
+    else invalidateFocusCache()
+  }, 60)
+}
+
+/** 返回键：能退就退，退到首页返回 false 交给原生决定是否退出 */
+export function goBackInApp(): boolean {
+  const idx = Number((window.history.state as { idx?: number } | null)?.idx ?? 0)
+  if (idx > 0) {
+    window.history.back()
+    return true
+  }
+  const path = window.location.hash.replace(/^#/, '')
+  if (path && path !== '/') {
+    window.location.hash = '#/'
+    return true
+  }
+  return false
+}
+
+/**
+ * 原生按键入口：MainActivity 的 dispatchKeyEvent 把按键转成这里的调用。
+ * 播放页优先交给播放器（左右快进退、OK 暂停），其它页面走空间导航。
+ */
+export function handleKey(key: string): boolean {
+  const inPlayer = window.location.hash.startsWith('#/play/')
+  if (inPlayer && playerOps) {
+    if (key === 'left') {
+      playerOps.seek(-10)
+      return true
+    }
+    if (key === 'right') {
+      playerOps.seek(10)
+      return true
+    }
+    if (key === 'enter') {
+      playerOps.toggle()
+      return true
+    }
+  }
+  if (key === 'up' || key === 'down' || key === 'left' || key === 'right') {
+    moveFocus(key)
+    return true
+  }
+  if (key === 'enter') {
+    activate()
+    return true
+  }
+  return false
+}
+
+/** 启动：接管原生按键 + 键盘（插了 USB 键盘也能用）+ 触摸时收起焦点框 */
+export function initTvNav(): () => void {
+  const w = window as unknown as {
+    __tvKey?: (k: string) => boolean
+    __tvBack?: () => boolean
+  }
+  w.__tvKey = handleKey
+  w.__tvBack = () => goBackInApp()
+
+  const onKey = (e: KeyboardEvent): void => {
+    const map: Record<string, string> = {
+      ArrowUp: 'up',
+      ArrowDown: 'down',
+      ArrowLeft: 'left',
+      ArrowRight: 'right',
+      Enter: 'enter',
+      ' ': 'enter'
+    }
+    const k = map[e.key]
+    if (!k) return
+    e.preventDefault()
+    handleKey(k)
+  }
+
+  const onPointer = (): void => {
+    keyMode = false
+    document.body.classList.remove('tv-keys')
+  }
+
+  const onMouseMove = (): void => {
+    if (keyMode) onPointer()
+  }
+
+  window.addEventListener('keydown', onKey)
+  window.addEventListener('pointerdown', onPointer, true)
+  window.addEventListener('mousemove', onMouseMove, { passive: true })
+
+  /*
+   * 版面是会动的：骨架换成真卡片、分页又挂进来一批、图片加载完高度才定下来。
+   * 这几种情况下焦点元素可能被整块替换或甩到屏幕外——用户看到的就是"框没了"。
+   * 所以隔一会儿核一次：节点没了就重新落焦点，只是滚出视口就拉回来。
+   */
+  const PANEL =
+    '.player-error, .sl-card, .drawer.open, .dmx-panel, .modal, .sheet, .ctx-menu, .dlg'
+
+  const tick = window.setInterval(() => {
+    if (!keyMode) return
+    // 弹层（换源面板、选集抽屉、确认框）冒出来了，焦点要跟进去，不然方向键还在背后乱跑
+    const panel = document.querySelector<HTMLElement>(PANEL)
+    if (panel && (!cur || !panel.contains(cur))) {
+      const first = collect().find((el) => panel.contains(el))
+      if (first) {
+        paint(first)
+        return
+      }
+    }
+    if (!cur) return
+    if (!document.contains(cur)) {
+      focusFirst()
+      return
+    }
+    ensureVisible(cur)
+  }, 700)
+
+  return () => {
+    window.clearInterval(tick)
+    window.removeEventListener('keydown', onKey)
+    window.removeEventListener('pointerdown', onPointer, true)
+    window.removeEventListener('mousemove', onMouseMove)
+  }
+}

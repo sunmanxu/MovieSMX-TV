@@ -9,6 +9,7 @@ import { Danmaku } from '@/components/Danmaku'
 import { fmtTime, lineLabel } from '@/lib/format'
 import { dmAreaPct } from '@/lib/danmaku'
 import { makeNativeLoader } from '@/lib/hlsLoader'
+import { setTvPlayerOps } from '@/lib/tvnav'
 import { recordHistory, updateSettings, useStore } from '@/store'
 
 /**
@@ -280,6 +281,15 @@ export function Player(): JSX.Element {
   const [miniOn, setMiniOn] = useState(false)
   /** 画面出第一帧之前一直盖着「正在加载此片源」，别对着黑屏发呆 */
   const [started, setStarted] = useState(false)
+  /*
+   * 画面出来之后把红条收掉。
+   * 换源时上一条线路的「加载失败」是异步写的，经常落在新线路已经开播之后，
+   * 结果正播着上面还压一条红色错误——状态没跟上而已，清一下就对了。
+   */
+  useEffect(() => {
+    if (!started) return
+    setError('')
+  }, [started])
   /** 起播等了多久（秒），超过几秒才显示出来让人有底 */
   const [waited, setWaited] = useState(0)
   /** 控制条那行弹幕统计：控件比 React 生命周期长，重建控件时要从这里拿最新值 */
@@ -302,6 +312,31 @@ export function Player(): JSX.Element {
   const lastSaveRef = useRef(0)
   /** 注入到 Artplayer 控制条里的四个按钮 */
   const ctlRef = useRef<Record<string, HTMLElement | undefined>>({})
+
+  /**
+   * 遥控器在播放页的四个动作：OK 暂停/继续、左右各快进退 10 秒、上下切成上一集/下一集。
+   * 电视上没人愿意用方向键在控制条里挪，直接映射成动作更快。
+   */
+  useEffect(() => {
+    const seekBy = (d: number): void => {
+      const a = artRef.current
+      if (!a) return
+      const dur = a.duration || 0
+      const target = a.currentTime + d
+      a.currentTime = Math.max(0, dur ? Math.min(dur - 1, target) : target)
+      a.notice.show = `${d > 0 ? '快进' : '快退'} 10 秒`
+    }
+    setTvPlayerOps({
+      toggle: () => {
+        const a = artRef.current
+        if (!a) return
+        if (a.playing) a.pause()
+        else void a.play()
+      },
+      seek: seekBy
+    })
+    return () => setTvPlayerOps(null)
+  }, [])
 
   const detail = payload?.detail ?? null
   const lines = detail?.lines ?? []
@@ -966,6 +1001,8 @@ export function Player(): JSX.Element {
         watchdogGrace = false
         stopWatchdog()
         markPlaying()
+        // 已经在播了，任何还挂着的错误提示都是上一条线路留下的
+        setError('')
         setStarted(true)
       })
       art.on('video:timeupdate', () => {

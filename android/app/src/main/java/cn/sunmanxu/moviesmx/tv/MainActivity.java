@@ -4,6 +4,7 @@ import android.content.res.Configuration;
 import android.graphics.Color;
 import android.os.Build;
 import android.os.Bundle;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.WindowManager;
 import android.webkit.WebView;
@@ -35,6 +36,8 @@ public class MainActivity extends BridgeActivity {
     private int lastR = 0;
     private int lastB = 0;
     private int lastL = 0;
+    /** 软键盘是否开着：开着就把方向键让回系统，别跟输入法抢 */
+    private boolean imeUp = false;
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -86,6 +89,7 @@ public class MainActivity extends BridgeActivity {
                 Insets bars = insets.getInsets(
                         WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
                 Insets ime = insets.getInsets(WindowInsetsCompat.Type.ime());
+                imeUp = ime.bottom > 0;
                 lastT = bars.top;
                 lastR = bars.right;
                 lastL = bars.left;
@@ -112,6 +116,7 @@ public class MainActivity extends BridgeActivity {
             Insets bars = wi.getInsets(
                     WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
             Insets ime = wi.getInsets(WindowInsetsCompat.Type.ime());
+            imeUp = ime.bottom > 0;
             lastT = bars.top;
             lastR = bars.right;
             lastL = bars.left;
@@ -174,5 +179,81 @@ public class MainActivity extends BridgeActivity {
         final View decor = getWindow().getDecorView();
         decor.postDelayed(this::repushInsets, 200);
         decor.postDelayed(this::repushInsets, 900);
+    }
+
+    /*
+     * 遥控器按键。
+     *
+     * WebView 自己没有空间导航（方向键按下去什么都不动），所以这里把 DPAD / OK / 返回
+     * 全转成 JS 调用，由网页里的 tvnav 自己按坐标算焦点。返回 true = 这条按键我们吃了，
+     * 不要再传给 WebView，免得它自己那套 focus 逻辑插一脚。
+     *
+     * 播放页的快进快退就靠长按：系统会连续补 ACTION_DOWN（repeatCount 递增），
+     * 每一下都对应一次 ±10 秒，长按就是连续快进。
+     */
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        final int code = event.getKeyCode();
+        final int action = event.getAction();
+
+        // 返回键：先让网页退历史，退无可退才真的退出 App
+        if (code == KeyEvent.KEYCODE_BACK) {
+            if (action == KeyEvent.ACTION_UP) {
+                final WebView web = getBridge().getWebView();
+                if (web != null) {
+                    web.evaluateJavascript(
+                            "try{window.__tvBack?String(window.__tvBack()):'false'}catch(e){'false'}",
+                            value -> {
+                                if (value == null || !value.contains("true")) finish();
+                            });
+                    return true;
+                }
+            }
+            return true;
+        }
+
+        String key = null;
+        switch (code) {
+            case KeyEvent.KEYCODE_DPAD_UP:
+                key = "up";
+                break;
+            case KeyEvent.KEYCODE_DPAD_DOWN:
+                key = "down";
+                break;
+            case KeyEvent.KEYCODE_DPAD_LEFT:
+                key = "left";
+                break;
+            case KeyEvent.KEYCODE_DPAD_RIGHT:
+                key = "right";
+                break;
+            case KeyEvent.KEYCODE_DPAD_CENTER:
+            case KeyEvent.KEYCODE_ENTER:
+            case KeyEvent.KEYCODE_NUMPAD_ENTER:
+            case KeyEvent.KEYCODE_SPACE:
+            case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
+            case KeyEvent.KEYCODE_MEDIA_PLAY:
+            case KeyEvent.KEYCODE_MEDIA_PAUSE:
+                key = "enter";
+                break;
+            default:
+                break;
+        }
+        if (key == null) return super.dispatchKeyEvent(event);
+
+        // 软键盘开着：方向键和 OK 要给输入法用，不然搜片名一个字都打不出来
+        if (imeUp) return super.dispatchKeyEvent(event);
+
+        if (action == KeyEvent.ACTION_DOWN) {
+            final WebView web = getBridge().getWebView();
+            if (web != null) {
+                web.evaluateJavascript(
+                        "try{window.__tvKey?String(window.__tvKey('" + key + "')):'false'}"
+                                + "catch(e){'false'}",
+                        null);
+            }
+            return true;
+        }
+        if (action == KeyEvent.ACTION_UP) return true;
+        return super.dispatchKeyEvent(event);
     }
 }

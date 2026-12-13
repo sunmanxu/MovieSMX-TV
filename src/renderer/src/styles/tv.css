@@ -1,0 +1,171 @@
+/*
+ * 电视端专用层：只做三件事
+ * 1) 遥控器焦点环 — 一眼看出落在哪，又不刺眼
+ * 2) 关掉 backdrop-filter / 大面模糊 — WebView 83 + 弱 GPU 下它们是滚动卡顿的头号元凶
+ * 3) 把用不上的悬停特效收掉，让每一帧的合成层少一点
+ */
+
+/* ---------- 1. 焦点 ---------- */
+
+/* 原生 focus 圈太丑，我们只用自己的环 */
+:focus,
+:focus-visible {
+  outline: none !important;
+}
+
+/* 遥控器模式下才画环（手指点屏幕时不画） */
+body.tv-keys .tv-focus {
+  position: relative;
+  z-index: 4;
+  /* 细白线 + 一圈冷色光晕：认出落在哪就够，不要那种死白的粗方框 */
+  box-shadow:
+    0 0 0 2px rgba(255, 255, 255, 0.82),
+    0 0 0 5px rgba(96, 150, 255, 0.35),
+    0 0 22px rgba(96, 150, 255, 0.28),
+    0 10px 26px rgba(0, 0, 0, 0.5);
+  border-radius: 14px;
+}
+
+/* 卡片：轻微放大 + 提亮，幅度控制在小范围，避免整行重排和掉帧 */
+body.tv-keys .vod-card.tv-focus {
+  transform: scale(1.03);
+  transition: transform 120ms ease-out;
+}
+
+body.tv-keys .vod-card.tv-focus .poster {
+  box-shadow: none;
+  filter: brightness(1.12) saturate(1.06);
+}
+
+body.tv-keys .vod-card.tv-focus .vod-card-name {
+  color: #fff;
+}
+
+/* 侧栏 / 按钮 / chip / 选集：环贴着自己的圆角走 */
+body.tv-keys .nav-item.tv-focus,
+body.tv-keys .btn.tv-focus,
+body.tv-keys .chip.tv-focus,
+body.tv-keys .episode.tv-focus,
+body.tv-keys .source-chip.tv-focus,
+body.tv-keys .seg button.tv-focus {
+  background: rgba(255, 255, 255, 0.14);
+  color: #fff;
+  border-radius: 10px;
+}
+
+/* 输入框被选中时给个更实的提示：电视上按 OK 是要弹软键盘的 */
+body.tv-keys input.tv-focus {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+/* ---------- 2. 性能 ---------- */
+
+/* 模糊滤镜在没有独立 GPU 的盒子上是 CPU 合成，一滚动就砖 */
+* {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+/* 顶栏 / 底栏原来是半透明玻璃，去掉模糊后加深底色，观感不至于变脏 */
+.top-bar {
+  background: rgba(12, 13, 17, 0.94) !important;
+}
+
+/* 悬停特效在电视上没有意义，留着只会让指针经过时多算一次合成 */
+.vod-card:hover .poster {
+  transform: none;
+  box-shadow: none;
+}
+
+/* 过渡统一压到 120ms 以内：太快不晕，太慢显得卡 */
+.vod-card .poster,
+.vod-card,
+.btn,
+.chip,
+.nav-item {
+  transition-duration: 120ms !important;
+}
+
+/* 海报里的图片不做不必要的合成提升，避免几百层一起进 GPU */
+.poster img {
+  will-change: auto;
+}
+
+/* ---------- 3. 版面 ---------- */
+
+/* 电视上离得远，字要大一点、行距松一点；卡片间距略放大，焦点环才不挤 */
+.page {
+  padding-left: 26px;
+  padding-right: 26px;
+}
+
+.home-grid {
+  gap: 18px 16px;
+}
+
+.vod-card-name {
+  font-size: 14px;
+}
+
+.vod-card-sub {
+  font-size: 12px;
+}
+
+/* 分类条在 960 宽的视口里放不下「五个分类 + 三档排序 + 部数」，允许换行，
+   否则最右边的「140 部」会被切掉一半 */
+.cat-bar {
+  flex-wrap: wrap;
+  gap: 10px 14px;
+}
+
+.cat-tools {
+  gap: 8px;
+  margin-left: auto;
+}
+
+.cat-count {
+  white-space: nowrap;
+}
+
+/*
+ * 详情页海报按电视比例收一点（原来 212，2:3 折算下来 318 高，占掉半屏还多），
+ * 收到 190 → 285 高，播放键和线路能同时停在第一屏。
+ * 注意不能改成 width:auto：海报的 2:3 是靠 padding-top 撑的，高度全由宽度算出来，
+ * 宽度一自动就塌成 0，整张图直接不见。
+ */
+/*
+ * 详情页海报。
+ *
+ * 坑在这儿：老 WebView 不支持 aspect-ratio，2:3 是靠 `padding-top:150%` 撑的，
+ * 而百分比 padding 是按**包含块宽度**算的——在网格里包含块约等于卡片自己，没问题；
+ * 在详情页这种一整行的 flex 里，150% 直接变成一千多像素高，海报顶穿整个屏幕。
+ * 所以这里给死高度，别让 padding 参与。
+ */
+.poster-detail {
+  width: 190px !important;
+  height: 285px !important;
+  padding-top: 0 !important;
+  flex: 0 0 190px !important;
+}
+
+/*
+ * 先给按钮，再给简介。
+ * 平板是往下滑着看的，简介在前无所谓；电视上「立即播放」要是掉到折叠线以下，
+ * 拿遥控器得先往右往下来回找——把简介压到最后，播放键一定在第一屏。
+ */
+.detail-copy {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+.detail-copy .detail-desc,
+.detail-copy .desc-skel,
+.detail-copy .link-btn {
+  order: 9;
+}
+
+.detail-copy .detail-actions {
+  order: 3;
+  margin-top: 4px;
+}

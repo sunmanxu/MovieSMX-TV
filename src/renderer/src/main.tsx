@@ -4,6 +4,7 @@ import ReactDOM from 'react-dom/client'
 import { App } from './App'
 import './styles/app.css'
 import './styles/tablet.css'
+import './styles/tv.css'
 import { bootstrap } from '@native/bootstrap'
 
 async function start(): Promise<void> {

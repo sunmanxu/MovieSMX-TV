@@ -5,6 +5,7 @@ import { Poster } from '@/components/Poster'
 import { Icon } from '@/components/Icon'
 import { lineLabel, metaLine, tidyText } from '@/lib/format'
 import { imgCss } from '@/lib/img'
+import { SLIM } from '@/lib/slim'
 import { toast, toggleFavorite, useStore } from '@/store'
 
 function starsOf(rating: number): string {
@@ -49,18 +50,20 @@ export function Detail(): JSX.Element {
         if (!alive) return
         setPayload(p)
         if (p.detail?.name) {
-          // 豆瓣/烂番茄资料单独拉，慢也不挡播放
-          setMetaLoading(true)
-          void window.api
-            .meta
-            .detail(p.detail.name, p.detail.year ?? '')
-            .then((m) => {
-              if (alive) setMeta(m)
-            })
-            .catch(() => undefined)
-            .finally(() => {
-              if (alive) setMetaLoading(false)
-            })
+          // 豆瓣 / 烂番茄资料：电视版关掉（SLIM.douban），省掉每部片一次外部请求
+          if (SLIM.douban) {
+            setMetaLoading(true)
+            void window.api
+              .meta
+              .detail(p.detail.name, p.detail.year ?? '')
+              .then((m) => {
+                if (alive) setMeta(m)
+              })
+              .catch(() => undefined)
+              .finally(() => {
+                if (alive) setMetaLoading(false)
+              })
+          }
 
           setOthersLoading(true)
           void window.api
@@ -179,7 +182,7 @@ export function Detail(): JSX.Element {
             ) : null}
           </h1>
 
-          {hasRating ? (
+          {SLIM.douban && hasRating ? (
             <div className="rating-bar">
               {db?.rating ? (
                 <a
@@ -218,11 +221,6 @@ export function Detail(): JSX.Element {
                   </span>
                 </a>
               ) : null}
-            </div>
-          ) : loading || metaLoading ? (
-            <div className="rating-bar loading">
-              <span className="dl-spin" />
-              <span className="muted fs-12">{loading ? '豆瓣评分稍后补上' : '正在匹配豆瓣评分…'}</span>
             </div>
           ) : null}
           <div className="detail-meta">
@@ -296,26 +294,28 @@ export function Detail(): JSX.Element {
             >
               <Icon name="star" size={16} /> {faved ? '已收藏' : '收藏'}
             </button>
-            {db?.id ? (
-              <button type="button" className="btn btn-lg" onClick={() => setCmtOpen(true)}>
-                <Icon name="chat" size={16} /> 短评 {comments.length ? comments.length : ''}
-              </button>
-            ) : (
-              // 豆瓣没匹配上（大多是没填登录 Cookie 被 403）：别把入口藏了，直接把人送到豆瓣
-              <button
-                type="button"
-                className="btn btn-lg"
-                title="豆瓣需要登录 Cookie 才能在本页显示短评，这里直接打开豆瓣"
-                onClick={() => {
-                  toast('豆瓣没匹配到这部，已在浏览器打开搜索')
-                  void window.api.openExternal(
-                    `https://www.douban.com/search?q=${encodeURIComponent(detail.name)}`
-                  )
-                }}
-              >
-                <Icon name="chat" size={16} /> 豆瓣短评
-              </button>
-            )}
+            {SLIM.doubanComments ? (
+              db?.id ? (
+                <button type="button" className="btn btn-lg" onClick={() => setCmtOpen(true)}>
+                  <Icon name="chat" size={16} /> 短评 {comments.length ? comments.length : ''}
+                </button>
+              ) : (
+                // 豆瓣没匹配上（大多是没填登录 Cookie 被 403）：别把入口藏了，直接把人送到豆瓣
+                <button
+                  type="button"
+                  className="btn btn-lg"
+                  title="豆瓣需要登录 Cookie 才能在本页显示短评，这里直接打开豆瓣"
+                  onClick={() => {
+                    toast('豆瓣没匹配到这部，已在浏览器打开搜索')
+                    void window.api.openExternal(
+                      `https://www.douban.com/search?q=${encodeURIComponent(detail.name)}`
+                    )
+                  }}
+                >
+                  <Icon name="chat" size={16} /> 豆瓣短评
+                </button>
+              )
+            ) : null}
             <span className="muted fs-12">
               {metaLine([`${lines.length} 条线路`, `${line?.episodes.length ?? 0} 集`, detail.siteName])}
             </span>
@@ -428,7 +428,7 @@ export function Detail(): JSX.Element {
         </section>
       ) : null}
 
-      {db ? (
+      {SLIM.doubanComments && db ? (
         <section className="section">
           <div className="section-head">
             <h3 className="section-title">豆瓣短评</h3>

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { imgUrl } from '@/lib/img'
 import { metaKeyOf } from '@/lib/rating'
 import { altPics } from '@/lib/picFix'
+import { SLIM } from '@/lib/slim'
 import { forgetNativeFail, nativeImage, nativeImgMode, setNativeImgMode } from '@native/imgCache'
 import { touchRating, useStore } from '@/store'
 
@@ -68,7 +69,7 @@ export function Poster({ src, name, year, sub, siteId, vodId, className, noBadge
           io.disconnect()
         }
       },
-      { rootMargin: '1000px 0px' }
+      { rootMargin: '600px 0px' }
     )
     io.observe(el)
     return () => io.disconnect()
@@ -76,6 +77,7 @@ export function Poster({ src, name, year, sub, siteId, vodId, className, noBadge
 
   // 滚进预取范围再去问评分，别一上来就把几百个片名砸给豆瓣
   useEffect(() => {
+    if (!SLIM.douban) return
     if (!near || noBadge) return
     void touchRating(name, year ?? '', sub ?? '')
   }, [near, noBadge, name, year, sub])
@@ -239,13 +241,13 @@ export function Poster({ src, name, year, sub, siteId, vodId, className, noBadge
           }}
         />
       ) : null}
-      {!noBadge && rating?.douban ? (
+      {!noBadge && SLIM.douban && rating?.douban ? (
         <span className="badge-douban" title={`豆瓣 ${rating.douban} 分`}>
           <span className="bd-num">{rating.douban.toFixed(1)}</span>
           <span className="bd-tag">豆瓣</span>
         </span>
       ) : null}
-      {!noBadge && rating?.tomato ? (
+      {!noBadge && SLIM.douban && rating?.tomato ? (
         <span className="badge-tomato" title={`烂番茄新鲜度 ${rating.tomato}%`}>
           🍅 {rating.tomato}%
         </span>

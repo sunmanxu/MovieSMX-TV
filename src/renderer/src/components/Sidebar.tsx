@@ -1,17 +1,19 @@
 import { NavLink, useLocation } from 'react-router-dom'
 import { useStore } from '@/store'
+import { SLIM } from '@/lib/slim'
 import { Icon } from './Icon'
 import logo64 from '@/assets/logo-64.png'
 import logo128 from '@/assets/logo-128.png'
 
+/** 电视版只留四件事：首页找片、继续观看、收藏、设置。直播和豆瓣在 SLIM 里关掉了 */
 const NAV = [
   { to: '/', label: '首页', icon: 'home' as const, end: true },
   { to: '/continue', label: '继续观看', icon: 'continue' as const },
-  { to: '/live', label: '电视直播', icon: 'live' as const },
-  { to: '/library', label: '收藏', icon: 'star' as const },
-  { to: '/douban', label: '豆瓣', icon: 'douban' as const },
-  { to: '/settings', label: '设置', icon: 'settings' as const }
-]
+  { to: '/live', label: '电视直播', icon: 'live' as const, on: SLIM.live },
+  { to: '/library', label: '收藏', icon: 'star' as const, on: true },
+  { to: '/douban', label: '豆瓣', icon: 'douban' as const, on: SLIM.doubanPage },
+  { to: '/settings', label: '设置', icon: 'settings' as const, on: true }
+].filter((i) => i.on !== false)
 
 /** 详情页、搜索结果算「首页」那一路，导航别丢了选中态 */
 const AS_HOME = [/^\/detail\//, /^\/search/, /^\/play\//, /^\/categories/]

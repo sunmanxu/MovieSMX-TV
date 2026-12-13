@@ -1,0 +1,4 @@
+' MovieSMX 封面中转开机自启（无窗口）
+' 对应的脚本：E:\Projects\smx-hall-tv\tools\imgproxy\proxy.py（监听 9323）
+Set sh = CreateObject("WScript.Shell")
+sh.Run """C:\Users\SunmanXU\AppData\Local\Programs\Python\Python312\pythonw.exe"" ""E:\Projects\smx-hall-tv\tools\imgproxy\proxy.py""", 0, False

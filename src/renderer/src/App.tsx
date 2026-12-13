@@ -14,6 +14,8 @@ import { Live } from '@/pages/Live'
 import { Player } from '@/pages/Player'
 import { Search } from '@/pages/Search'
 import { Settings } from '@/pages/Settings'
+import { SLIM } from '@/lib/slim'
+import { focusFirstIfWeak, initTvNav, invalidateFocusCache } from '@/lib/tvnav'
 import { init, useStore } from '@/store'
 
 function Layout(): JSX.Element {
@@ -21,6 +23,21 @@ function Layout(): JSX.Element {
   const navigate = useNavigate()
   const toastText = useStore((s) => s.toast)
   const inPlayer = /^\/play\//.test(location.pathname)
+
+  // 遥控器焦点：接管原生按键，切页面后把焦点落到第一个可点元素上
+  useEffect(() => initTvNav(), [])
+  useEffect(() => {
+    invalidateFocusCache()
+    // 换页先回顶：不然从列表深处点进来，详情页会停在半截，标题和海报全在屏幕外
+    document.querySelector('.app-content')?.scrollTo({ top: 0 })
+    const timers = [240, 1000, 2000, 3400].map((ms) =>
+      window.setTimeout(() => {
+        invalidateFocusCache()
+        focusFirstIfWeak()
+      }, ms)
+    )
+    return () => timers.forEach((t) => window.clearTimeout(t))
+  }, [location.pathname])
 
   // 开机就把五个分类的首屏摸进内存，切过去不用等
   useEffect(() => {
@@ -55,9 +72,9 @@ function Layout(): JSX.Element {
               <Route path="/search" element={<Search />} />
               <Route path="/detail/:siteId/:vodId" element={<Detail />} />
               <Route path="/play/:siteId/:vodId/:line/:ep" element={<Player />} />
-              <Route path="/live" element={<Live />} />
+              {SLIM.live ? <Route path="/live" element={<Live />} /> : null}
               <Route path="/library" element={<Library />} />
-              <Route path="/douban" element={<Douban />} />
+              {SLIM.doubanPage ? <Route path="/douban" element={<Douban />} /> : null}
               <Route path="/settings" element={<Settings />} />
             </Routes>
           </ErrorBoundary>

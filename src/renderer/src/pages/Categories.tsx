@@ -2,19 +2,23 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CatKey, RatingHint, SiteCatKey, Vod } from '@shared/types'
 import { VodCard } from '@/components/VodCard'
 import { Icon } from '@/components/Icon'
-import { primeRatings, useStore } from '@/store'
+import { useStore } from '@/store'
+import { SLIM } from '@/lib/slim'
 import { metaKeyOf } from '@/lib/rating'
-import { IpCategory } from './IpCategory'
 
-const CHIPS: { key: CatKey; label: string }[] = [
-  { key: 'movie', label: '电影' },
-  { key: 'tv', label: '剧集' },
-  { key: 'show', label: '综艺' },
-  { key: 'anime', label: '动漫' },
-  { key: 'doc', label: '纪录片' },
-  { key: 'marvel', label: '漫威' },
-  { key: 'dc', label: 'DC' }
-]
+const CHIPS: { key: CatKey; label: string }[] = (
+  [
+    { key: 'movie' as CatKey, label: '电影' },
+    { key: 'tv' as CatKey, label: '剧集' },
+    { key: 'show' as CatKey, label: '综艺' },
+    { key: 'anime' as CatKey, label: '动漫' },
+    { key: 'doc' as CatKey, label: '纪录片' },
+    { key: 'marvel' as CatKey, label: '漫威' },
+    { key: 'dc' as CatKey, label: 'DC' }
+  ] as { key: CatKey; label: string; on?: boolean }[]
+)
+  .filter((c) => SLIM.ipPools || (c.key !== 'marvel' && c.key !== 'dc'))
+  .map((c) => ({ key: c.key, label: c.label }))
 
 /** 漫威 / DC 走本地规则表的片池，不走站点分类接口 */
 const IP_KEYS = new Set<CatKey>(['marvel', 'dc'])
@@ -24,13 +28,14 @@ type SortKey = 'default' | 'rating' | 'yearNew' | 'yearOld'
 
 const SORTS: { key: SortKey; label: string; tip: string }[] = [
   { key: 'default', label: '默认', tip: '按片源原本的顺序' },
-  { key: 'rating', label: '评分', tip: '豆瓣分优先，没有豆瓣就看烂番茄，评分高的在前' },
   { key: 'yearNew', label: '新→旧', tip: '年份新的在前' },
   { key: 'yearOld', label: '旧→新', tip: '年份老的在前' }
 ]
 
 const LAST_KEY = 'moviesmx.cat'
 const SORT_KEY = 'moviesmx.catsort'
+/** 一次挂多少张卡，滚到尾巴再加一屏 */
+const PAGE_STEP = 24
 
 /**
  * 五个分类的首屏常驻内存：软件一开就按顺序摸一遍，
@@ -39,6 +44,37 @@ const SORT_KEY = 'moviesmx.catsort'
 const FEED_CACHE = new Map<CatKey, { items: Vod[]; hasMore: boolean; at: number }>()
 const FEED_TTL = 10 * 60_000
 const WARM_KEYS: CatKey[] = ['movie', 'tv', 'show', 'anime', 'doc']
+
+/**
+ * 冷启动第一屏。
+ *
+ * 采集站第一页要十几秒才回来，这段时间以前是一屏骨架——电视开机就盯着灰块等。
+ * 所以把上次拿到的第一页（只存 30 条，够铺满一屏）落在 localStorage 里，
+ * 下次开机先把这版直接铺上去，再静默换成新的。图有磁盘缓存，出来就是现成的。
+ */
+const DISK_KEY = (cat: CatKey): string => `moviesmx.feed.${cat}`
+const DISK_TTL = 12 * 3600_000
+
+function readDisk(cat: CatKey): Vod[] {
+  try {
+    const raw = localStorage.getItem(DISK_KEY(cat))
+    if (!raw) return []
+    const parsed = JSON.parse(raw) as { at: number; items: Vod[] }
+    if (!parsed || !Array.isArray(parsed.items) || !parsed.items.length) return []
+    if (Date.now() - parsed.at > DISK_TTL) return []
+    return parsed.items
+  } catch {
+    return []
+  }
+}
+
+function writeDisk(cat: CatKey, items: Vod[]): void {
+  try {
+    localStorage.setItem(DISK_KEY(cat), JSON.stringify({ at: Date.now(), items: items.slice(0, 30) }))
+  } catch {
+    /* 存不进就算了，不挡事 */
+  }
+}
 
 let warmStarted = false
 
@@ -55,9 +91,6 @@ export function warmCategoryFeeds(): void {
         .then((res) => {
           if (!res.items.length) return
           FEED_CACHE.set(key, { items: res.items, hasMore: res.hasMore, at: Date.now() })
-          void primeRatings(
-            res.items.map((v) => ({ name: v.name, year: v.year ?? '', sub: v.sub ?? '' }))
-          )
         })
         .catch(() => {
           /* 预热失败无所谓，切过去的时候还会再拉一次 */
@@ -98,16 +131,18 @@ export function Categories(): JSX.Element {
   const [hasMore, setHasMore] = useState(true)
   const [err, setErr] = useState('')
   const ratings = useStore((s) => s.ratings)
+  /**
+   * 电视这边一次只挂 24 张卡，滚到尾巴再加 24 张。
+   * 一口气挂 140 个 <img> + 140 个组件，在这颗弱 SoC 上光版面计算就要几百毫秒，
+   * 一次按键都要等——分批之后首屏两三百毫秒就出来了，后面的图反正也不在屏幕上。
+   */
+  const [limit, setLimit] = useState(PAGE_STEP)
 
   /**
-   * 漫威 / DC 两块常驻：切换只切可见性，不卸组件。
-   * 一卸一挂封面就得从磁盘重读一遍，中间会闪一整屏灰块，看着像作品丢了。
-   * 第一次进到这两类里才挂，挂上就不拆了。
+   * 漫威 / DC 两块片池在 SLIM 里关掉了：它们要现场扫四个站，首屏会明显变慢。
+   * 关掉后这里永远不挂载，切分类只走站点分类接口。
    */
-  const [ipOn, setIpOn] = useState(false)
-  useEffect(() => {
-    if (isIp(cat)) setIpOn(true)
-  }, [cat])
+  const [ipOn] = useState(false)
 
   const pageRef = useRef(0)
   const seqRef = useRef(0)
@@ -141,6 +176,7 @@ export function Categories(): JSX.Element {
       if (seq !== seqRef.current) return
       if (reset && res.items.length) {
         FEED_CACHE.set(target, { items: res.items, hasMore: res.hasMore, at: Date.now() })
+        writeDisk(target, res.items)
       }
       setItems((prev) => {
         if (reset) return res.items
@@ -170,19 +206,15 @@ export function Categories(): JSX.Element {
     pageRef.current = 0
     const hit = FEED_CACHE.get(cat)
     const fresh = hit && Date.now() - hit.at < FEED_TTL && hit.items.length > 0
-    setItems(fresh ? hit.items : [])
+    const disk = fresh ? [] : readDisk(cat)
+    setItems(fresh ? hit.items : disk)
     setHasMore(fresh ? hit.hasMore : true)
     setErr('')
+    setLimit(PAGE_STEP)
     void load(cat, 0, true)
   }, [cat, load])
 
-  // 片单到手先把已缓存的豆瓣/番茄角标一次点亮（只读内存，秒回）
-  useEffect(() => {
-    if (!items.length) return
-    void primeRatings(items.map((v) => ({ name: v.name, year: v.year ?? '', sub: v.sub ?? '' })))
-  }, [items])
-
-  /* 排序在本地做：评分陆续回来会自己往前挪，不用重新抓片单 */
+  /* 排序在本地做：年份直接读片名，不再等豆瓣评分回来 */
   const shown = useMemo(() => {
     if (sort === 'default') return items
     const arr = [...items]
@@ -211,7 +243,10 @@ export function Categories(): JSX.Element {
     const root = document.querySelector('.app-content')
     const io = new IntersectionObserver(
       (entries) => {
-        if (entries.some((e) => e.isIntersecting) && !busyRef.current && hasMoreRef.current) {
+        if (!entries.some((e) => e.isIntersecting)) return
+        // 先把已经拿到但没挂的卡放出来，比再等一次请求快得多
+        setLimit((l) => l + PAGE_STEP)
+        if (!busyRef.current && hasMoreRef.current) {
           void load(catRef.current, pageRef.current + 1, false)
         }
       },
@@ -270,19 +305,11 @@ export function Categories(): JSX.Element {
         </div>
       </div>
 
-      {ipOn ? (
-        <div className="ip-panes">
-          {(['marvel', 'dc'] as const).map((k) => (
-            <div key={k} className={`ip-pane${cat === k ? '' : ' off'}`} aria-hidden={cat !== k}>
-              <IpCategory owner={k} />
-            </div>
-          ))}
-        </div>
-      ) : null}
+      {ipOn ? <div className="ip-panes" /> : null}
 
       {!isIp(cat) && items.length ? (
         <div className="home-grid cat-grid">
-          {shown.map((vod) => (
+          {shown.slice(0, limit).map((vod) => (
             <VodCard key={`${vod.siteId}-${vod.vodId}`} vod={vod} />
           ))}
         </div>
