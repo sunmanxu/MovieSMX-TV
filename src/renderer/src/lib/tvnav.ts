@@ -79,6 +79,7 @@ function paint(el: HTMLElement | null): void {
   if (cur && cur !== el) cur.classList.remove('tv-focus')
   cur = el
   if (!el) return
+  focusSig = sigOf(el)
   el.classList.add('tv-focus')
   ensureVisible(el)
 }
@@ -99,6 +100,30 @@ export function focusedElement(): HTMLElement | null {
   return cur
 }
 
+/**
+ * 焦点身份。
+ *
+ * 列表数据刷新（磁盘缓存 → 真数据、翻页、排序）时 React 会把节点重建一遍，
+ * 旧的那个 cur 不在 document 里了。以前这时候直接 focusFirst() 回第一张，
+ * 表现就是「明明选到第二张，一下跳回第一张」——手感和被抢鼠标一样。
+ * 所以记下当前焦点的身份（标签 + 链接 + 文案），重建后按身份找回来。
+ */
+let focusSig = ''
+
+function sigOf(el: HTMLElement): string {
+  const href = el.getAttribute('href') ?? ''
+  const txt = (el.textContent ?? '').replace(/\s+/g, ' ').trim().slice(0, 24)
+  return `${el.tagName}|${href}|${txt}`
+}
+
+function restoreFocus(): boolean {
+  if (!focusSig) return false
+  const hit = collect().find((el) => sigOf(el) === focusSig)
+  if (!hit) return false
+  paint(hit)
+  return true
+}
+
 /** 这些位置只是"垫底"的落脚点，出现主按钮 / 卡片时应该让位 */
 const WEAK = '.nav-item, .chip, a[href], button, .seg button'
 
@@ -108,12 +133,16 @@ const WEAK = '.nav-item, .chip, a[href], button, .seg button'
  * 所以页面稳定前多补几次：只要现在停的是垫底位置、而且用户还没动过遥控器，就重新落焦点。
  */
 export function focusFirstIfWeak(): void {
-  const el = cur && document.contains(cur) ? cur : null
-  if (el && !el.matches(WEAK)) return
-  // 停在侧栏或分类 chip 上：主内容区里有播放键 / 卡片就让位；没有（设置、收藏这类页）就留着
-  if (el && el.matches('.nav-item, .chip') && !document.querySelector('.btn-primary, .vod-card')) {
+  // 用户已经拿遥控器在走了，就别再自动挪他的焦点
+  if (keyMode && cur && document.contains(cur)) return
+  if (!cur || !document.contains(cur)) {
+    if (restoreFocus()) return
+    focusFirst()
     return
   }
+  if (!cur.matches(WEAK)) return
+  // 停在侧栏或分类 chip 上：主内容区里有播放键 / 卡片就让位；没有（设置、收藏这类页）就留着
+  if (cur.matches('.nav-item, .chip') && !document.querySelector('.btn-primary, .vod-card')) return
   focusFirst()
 }
 
@@ -288,23 +317,20 @@ export function initTvNav(): () => void {
     handleKey(k)
   }
 
+  // 只有真的点了一下（鼠标/触摸/飞鼠按键）才退出遥控器模式。
+  // 只动鼠标不作数——电视上鼠标稍微一晃焦点框就没了，看着像"被抢"。
   const onPointer = (): void => {
     keyMode = false
     document.body.classList.remove('tv-keys')
   }
 
-  const onMouseMove = (): void => {
-    if (keyMode) onPointer()
-  }
-
   window.addEventListener('keydown', onKey)
   window.addEventListener('pointerdown', onPointer, true)
-  window.addEventListener('mousemove', onMouseMove, { passive: true })
 
   /*
    * 版面是会动的：骨架换成真卡片、分页又挂进来一批、图片加载完高度才定下来。
-   * 这几种情况下焦点元素可能被整块替换或甩到屏幕外——用户看到的就是"框没了"。
-   * 所以隔一会儿核一次：节点没了就重新落焦点，只是滚出视口就拉回来。
+   * 这几种情况下焦点元素可能被整块替换或甩到屏幕外——用户看到的就是"框没了"或"跳回第一张"。
+   * 所以隔一会儿核一次：节点没了先按身份找回来，找不回才重落第一个。
    */
   const PANEL =
     '.player-error, .sl-card, .drawer.open, .dmx-panel, .modal, .sheet, .ctx-menu, .dlg'
@@ -322,7 +348,7 @@ export function initTvNav(): () => void {
     }
     if (!cur) return
     if (!document.contains(cur)) {
-      focusFirst()
+      if (!restoreFocus()) focusFirst()
       return
     }
     ensureVisible(cur)
@@ -332,6 +358,5 @@ export function initTvNav(): () => void {
     window.clearInterval(tick)
     window.removeEventListener('keydown', onKey)
     window.removeEventListener('pointerdown', onPointer, true)
-    window.removeEventListener('mousemove', onMouseMove)
   }
 }

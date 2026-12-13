@@ -1,0 +1,31 @@
+services:
+  # 弹幕库：容器内 9321（danmu-api 默认端口），对外 9322，和 PC 上那套地址一致
+  danmu:
+    image: node:18-alpine
+    container_name: moviesmx-danmu
+    working_dir: /app
+    command: node danmu_api/server.js
+    environment:
+      - PORT=9321
+      - TZ=Asia/Shanghai
+    volumes:
+      - ./danmu-api:/app
+    ports:
+      - "9322:9321"
+    restart: unless-stopped
+
+  # 封面中转：电视连不上图床（TLS 握手被掐），由 NAS 代取并缓存 7 天
+  imgproxy:
+    image: python:3.12-alpine
+    container_name: moviesmx-imgproxy
+    working_dir: /app
+    command: python proxy.py 9323
+    environment:
+      - TZ=Asia/Shanghai
+      # NAS 上没有 Clash，只走直连
+      - SMX_IMG_PROXY=none
+    volumes:
+      - ./imgproxy:/app
+    ports:
+      - "9323:9323"
+    restart: unless-stopped

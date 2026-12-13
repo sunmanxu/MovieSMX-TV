@@ -16,7 +16,10 @@ import type { DanmakuHit, DanmakuItem, DanmakuResult } from '@shared/types'
  */
 const LOCAL_BASE = 'http://127.0.0.1:9321/87654321'
 const LAN_BASE = 'http://192.168.31.144:9322'
+/** NAS 上的同一份弹幕服务（Docker 起 danmu-api，映射 9322）——PC 关机时用它 */
+const NAS_BASE = 'http://192.168.31.92:9322'
 const BASE_KEY = 'smx.danmaku.base'
+const GOOD_KEY = 'smx.danmaku.good'
 const PICK_KEY = 'smx.danmaku.pick'
 const TIMEOUT = 25000
 
@@ -39,20 +42,74 @@ function readBase(): string {
 
 /** 用户没手填时为空串，表示「自动挑一个能用的」 */
 let base = readBase()
-/** 上一次成功的地址，下次优先用它，省掉一次失败重试 */
-let lastGood = ''
+/**
+ * 上一次成功的地址，下次优先用它，省掉一次失败重试。
+ * 落盘是有必要的：电视开机后第一次查弹幕最怕先撞两台没开的机器，等十几秒才轮到最后那个。
+ */
+let lastGood = ((): string => {
+  try {
+    return localStorage.getItem(GOOD_KEY)?.trim().replace(/\/+$/, '') ?? ''
+  } catch {
+    return ''
+  }
+})()
+
+function rememberBase(b: string): void {
+  lastGood = b
+  try {
+    localStorage.setItem(GOOD_KEY, b)
+  } catch {
+    /* 存不进去就这次生效 */
+  }
+}
 
 function candidates(): string[] {
   if (base) return [base]
   const list: string[] = []
   if (lastGood) list.push(lastGood)
-  for (const b of [LAN_BASE, LOCAL_BASE]) if (!list.includes(b)) list.push(b)
+  for (const b of [LAN_BASE, NAS_BASE, LOCAL_BASE]) if (!list.includes(b)) list.push(b)
   return list
 }
 
 export function danmakuBase(): string {
-  // 电视版主路是 PC 的局域网服务，没成功过也先报它（本机 9321 只是兜底）
+  // 电视版主路是局域网服务（先 PC 再 NAS），都没成功过也先报 PC（本机 9321 只是兜底）
   return base || lastGood || LAN_BASE
+}
+
+let resolving: Promise<string> | null = null
+
+/**
+ * 开机挑一台能应答的弹幕服务。
+ *
+ * 家里可能有 PC 和 NAS 两台都跑着 danmu-api，谁先应就到谁那儿（PC 关机时自然落到 NAS）。
+ * 以前是串行试，PC 关着要干等一个 25 秒超时才轮到下一台；这里几个地址同时问，
+ * 1.8 秒没应答就算没这台，谁先回用谁，并存下来给下次用。
+ */
+export function resolveDanmakuBase(): Promise<string> {
+  if (base) return Promise.resolve(base)
+  if (resolving) return resolving
+  const list = candidates()
+  resolving = new Promise<string>((resolve) => {
+    let done = false
+    const finish = (b: string): void => {
+      if (done) return
+      done = true
+      if (b) rememberBase(b)
+      resolve(b || LAN_BASE)
+    }
+    for (const b of list) {
+      const ctl = new AbortController()
+      const t = window.setTimeout(() => ctl.abort(), 1800)
+      fetch(`${b}/api/v2/search/anime?keyword=a`, { signal: ctl.signal, headers: { Accept: 'application/json' } })
+        .then(() => {
+          window.clearTimeout(t)
+          finish(b)
+        })
+        .catch(() => window.clearTimeout(t))
+    }
+    window.setTimeout(() => finish(''), 2600)
+  })
+  return resolving
 }
 
 /** 设置里改地址：留空就是回到「内置优先、PC 兜底」的自动模式 */
@@ -63,6 +120,7 @@ export function setDanmakuBase(v: string): void {
   try {
     if (clean) localStorage.setItem(BASE_KEY, clean)
     else localStorage.removeItem(BASE_KEY)
+    localStorage.removeItem(GOOD_KEY)
   } catch {
     /* 存不进去就这次生效 */
   }
@@ -94,7 +152,7 @@ async function getJson<T>(path: string, timeout = TIMEOUT): Promise<T> {
     for (let t = 0; t < tries; t++) {
       try {
         const data = await fetchOnce<T>(`${b}${path}`, timeout)
-        lastGood = b
+        if (lastGood !== b) rememberBase(b)
         return data
       } catch (e) {
         lastErr = e

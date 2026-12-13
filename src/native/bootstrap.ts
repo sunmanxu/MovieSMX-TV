@@ -5,33 +5,34 @@ import { bootStores } from './stores'
 import { seedPreset } from './service'
 import { buildApi } from './api'
 import { setImmersive } from './shell'
-import { danmakuBase } from './danmaku'
+import { resolveDanmakuBase } from './danmaku'
 
 let booted = false
 
 /**
  * 弹幕服务预热。
  *
- * 电视版不打包 Node，弹幕走家里 PC 的 danmu-api（局域网 9322，PC 上 9322→9321 转发）。
- * 这里开机先探一遍，只写日志、不阻塞渲染；真正请求时 danmaku.ts 自己还会重试。
+ * 电视版不打包 Node，弹幕走局域网里的 danmu-api：家里 PC（9322→9321 转发）和 NAS
+ * （Docker 那份）谁在就用谁。这里开机挑一台能应答的，只写日志、不阻塞渲染。
  */
 function warmDanmaku(): void {
   if (!Capacitor.isNativePlatform()) return
-  const base = danmakuBase()
-  let n = 0
-  const probe = async (): Promise<void> => {
-    n++
-    try {
-      // 拿不到数据没关系，只要有 HTTP 响应就说明服务在
-      const res = await fetch(`${base}/api/cache/animes`, { method: 'GET' })
-      console.log(`[danmu] ${base} 就绪（第 ${n} 次探测，HTTP ${res.status}）`)
-      return
-    } catch {
-      if (n < 6) window.setTimeout(() => void probe(), 1500)
-      else console.warn(`[danmu] ${base} 连不上，弹幕会退到备用地址或等下次进播放页再试`)
+  void resolveDanmakuBase().then((base) => {
+    console.log(`[danmu] 使用 ${base}`)
+    let n = 0
+    const probe = async (): Promise<void> => {
+      n++
+      try {
+        // 拿不到数据没关系，只要有 HTTP 响应就说明服务在
+        const res = await fetch(`${base}/api/cache/animes`, { method: 'GET' })
+        console.log(`[danmu] ${base} 就绪（第 ${n} 次探测，HTTP ${res.status}）`)
+        return
+      } catch {
+        if (n < 6) window.setTimeout(() => void probe(), 1500)
+      }
     }
-  }
-  window.setTimeout(() => void probe(), 600)
+    window.setTimeout(() => void probe(), 200)
+  })
 }
 
 async function setupNative(): Promise<void> {

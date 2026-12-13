@@ -82,9 +82,14 @@ def _openers():
 
     实测同一张图直连会被对端 reset（Python 的 TLS 指纹被图床的 WAF 掐），
     走本机代理就正常，所以回源时两个都试。
+    环境变量 SMX_IMG_PROXY 设成 none / 空串就只走直连（NAS 上没有 Clash）。
     """
     direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    proxy = os.environ.get("SMX_IMG_PROXY", "http://127.0.0.1:7890")
+    proxy = (os.environ.get("SMX_IMG_PROXY") or "").strip()
+    if proxy.lower() in ("none", "off", "direct"):
+        return [direct]
+    if not proxy:
+        proxy = "http://127.0.0.1:7890"
     proxied = urllib.request.build_opener(
         urllib.request.ProxyHandler({"http": proxy, "https": proxy})
     )

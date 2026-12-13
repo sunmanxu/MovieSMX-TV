@@ -179,7 +179,28 @@ export function Categories(): JSX.Element {
         writeDisk(target, res.items)
       }
       setItems((prev) => {
-        if (reset) return res.items
+        if (reset) {
+          /*
+           * 刷新第一页时不要把整列表按服务器顺序重排。
+           * 首屏现在先铺磁盘缓存、再静默换新，两边顺序经常差几条——直接替换会让
+           * 用户刚瞄上的那张卡换人、焦点跟着跳回第一张。
+           * 已经有片子时保持原有顺序，新出现的补在后面，用户看到的版面才是稳的。
+           */
+          if (!prev.length) return res.items
+          const key = (v: Vod): string => `${v.siteId}-${v.vodId}`
+          const fresh = new Map(res.items.map((v) => [key(v), v]))
+          const kept = prev
+            .filter((v) => fresh.has(key(v)))
+            .map((v) => fresh.get(key(v)) as Vod)
+          const known = new Set(kept.map(key))
+          for (const v of res.items) {
+            if (!known.has(key(v))) {
+              kept.push(v)
+              known.add(key(v))
+            }
+          }
+          return kept
+        }
         const seen = new Set(prev.map((v) => `${v.siteId}-${v.vodId}`))
         return [...prev, ...res.items.filter((v) => !seen.has(`${v.siteId}-${v.vodId}`))]
       })
