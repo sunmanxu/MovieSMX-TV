@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { UpdateInfo } from '@shared/types'
 import { apkSources } from '@native/update'
+import { focusIntoPanel } from '@/lib/tvnav'
 import { Icon } from './Icon'
 import {
   canInstall,
@@ -55,6 +56,17 @@ export function AndroidUpdateDialog({
       }
     })()
   }, [info.assetUrl, latest])
+
+  // 弹窗一挂上就把遥控器焦点搬进来（换阶段后按钮会重建，再补一次），
+  // 否则方向键还在背后的卡片上跑，看着就是「弹窗盖住了选不了」
+  useEffect(() => {
+    const t1 = window.setTimeout(focusIntoPanel, 80)
+    const t2 = window.setTimeout(focusIntoPanel, 320)
+    return () => {
+      window.clearTimeout(t1)
+      window.clearTimeout(t2)
+    }
+  }, [phase])
 
   // 从系统「允许安装未知应用」页回到 App：权限一开就自动装，省一次点击
   useEffect(() => {

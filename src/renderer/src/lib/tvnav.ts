@@ -290,6 +290,35 @@ function isCard(el: HTMLElement): boolean {
  */
 const TIER_MID = '.chip, .nav-item, .episode, .source-chip, .seg button, .btn, [role="tab"]'
 
+/**
+ * 所有会盖住主界面的弹层。
+ * 弹层一出现，方向键和 OK 都必须被锁在里面——不然就是「焦点在背后乱跑，
+ * 弹窗盖在上面点不到」那种手感。更新弹窗（.upd-mask）以前漏在这张表里，
+ * 所以「版本更新」弹出来以后遥控器完全选不动，这里补上。
+ */
+export const PANEL_SEL =
+  '.player-error, .sl-card, .drawer.open, .dmx-panel, .modal, .sheet, .ctx-menu, .dlg, .upd-mask'
+
+function panelNow(): HTMLElement | null {
+  return document.querySelector<HTMLElement>(PANEL_SEL)
+}
+
+/** 弹层刚挂上时立刻把焦点搬进去，不用等 tick 那一下 */
+export function focusIntoPanel(): void {
+  const panel = panelNow()
+  if (!panel) return
+  // 优先落在主按钮上（更新弹窗是「下载并安装」），别一上来就停在右上角的关闭 ✕
+  const preferred =
+    panel.querySelector<HTMLElement>('.btn-primary') ??
+    panel.querySelector<HTMLElement>('.btn')
+  const first = preferred ?? collect().find((el) => panel.contains(el))
+  if (first && first !== cur) {
+    keyMode = true
+    document.body.classList.add('tv-keys')
+    paint(first)
+  }
+}
+
 function tierOf(el: HTMLElement): number {
   if (isCard(el)) return 2
   if (el.matches(TIER_MID)) return 1
@@ -304,9 +333,16 @@ interface Cand {
 export function moveFocus(dir: Dir): void {
   keyMode = true
   document.body.classList.add('tv-keys')
-  const list = collect()
+  const panel = panelNow()
+  // 焦点已经在弹层里：这一下只在弹层内部找，别让方向键把框带到背后的卡片上
+  const list = panel && cur && panel.contains(cur) ? collect().filter((el) => panel.contains(el)) : collect()
   if (!list.length) return
   if (!cur || !document.contains(cur) || !visible(cur)) {
+    const first = list[0]
+    if (panel && first) {
+      paint(first)
+      return
+    }
     focusFirst()
     return
   }
@@ -342,7 +378,23 @@ export function moveFocus(dir: Dir): void {
   }
   // 上下走：层级高的候选先上，层级里没人才往下让
   let pool = cands
-  if (dir === 'up' || dir === 'down') {
+  if (dir === 'up' && tierOf(cur) === 2) {
+    /*
+     * 焦点在海报上、往上按：先只认「上方的海报」。
+     * 分类之前是顶部一条横栏，正好压在第一排海报上方，往上按时几何上更"近"，
+     * 焦点就被它抢走了，用户感觉是"想往上翻一页，结果跳到分类上"。
+     * 分类挪到左侧竖栏以后，同排的 chip 上下位移几乎为 0，天然不进 up 候选；
+     * 只有在第一排（真的没有上一排了）才让焦点往上走到顶栏的搜索/更新按钮。
+     */
+    const cards = cands.filter((c) => tierOf(c.el) === 2)
+    if (cards.length) {
+      pool = cards
+    } else {
+      const up = cands.filter((c) => tierOf(c.el) <= 1)
+      if (!up.length) return
+      pool = up
+    }
+  } else if (dir === 'up' || dir === 'down') {
     for (const t of [2, 1, 0]) {
       const sub = cands.filter((c) => tierOf(c.el) === t)
       if (sub.length) {
@@ -461,12 +513,11 @@ export function initTvNav(): () => void {
    * 这几种情况下焦点元素可能被整块替换或甩到屏幕外——用户看到的就是"框没了"或"跳回第一张"。
    * 所以隔一会儿核一次：节点没了先按身份找回来，找不回才重落第一个。
    */
-  const PANEL =
-    '.player-error, .sl-card, .drawer.open, .dmx-panel, .modal, .sheet, .ctx-menu, .dlg'
+  const PANEL = PANEL_SEL
 
   const tick = window.setInterval(() => {
     if (!keyMode) return
-    // 弹层（换源面板、选集抽屉、确认框）冒出来了，焦点要跟进去，不然方向键还在背后乱跑
+    // 弹层（换源面板、选集抽屉、确认框、更新弹窗）冒出来了，焦点要跟进去，不然方向键还在背后乱跑
     const panel = document.querySelector<HTMLElement>(PANEL)
     if (panel && (!cur || !panel.contains(cur))) {
       const first = collect().find((el) => panel.contains(el))
@@ -481,7 +532,7 @@ export function initTvNav(): () => void {
       return
     }
     ensureVisible(cur)
-  }, 700)
+  }, 400)
 
   return () => {
     window.clearInterval(tick)

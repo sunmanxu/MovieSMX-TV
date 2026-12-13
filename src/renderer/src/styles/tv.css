@@ -30,16 +30,29 @@ body.tv-keys .tv-focus {
 body.tv-keys .vod-card.tv-focus {
   transform: scale(1.02);
   transition: transform 120ms ease-out;
-  /* 环收紧一点：3px 白线 + 4px 冷光，正好落在网格的 9px 间隙里，不会被相邻卡挡住 */
-  box-shadow:
+  /* 通用 .tv-focus 那圈环是给按钮/侧栏用的，卡片上必须关掉：
+     它会绕着整张卡（含片名两行）画一圈，正好压着字 */
+  box-shadow: none;
+}
+
+/*
+ * 焦点环画在海报上，不画在整张卡上。
+ * 以前环画在 .vod-card 上，卡片包含下方的片名两行，环的下沿必然穿过文字，
+ * 看着就是「环和字挤在一起」。现在环只贴海报的四条边，下沿落在海报与片名之间那条缝里，
+ * 片名区还是干净的。
+ */
+body.tv-keys .vod-card.tv-focus .poster,
+body.tv-keys .continue-card.tv-focus .continue-poster {  box-shadow:
     0 0 0 3px rgba(255, 255, 255, 0.9),
-    0 0 0 6px rgba(96, 150, 255, 0.32),
-    0 0 16px rgba(96, 150, 255, 0.26),
-    0 10px 22px rgba(0, 0, 0, 0.5);
+    0 0 0 6px rgba(96, 150, 255, 0.3),
+    0 0 14px rgba(96, 150, 255, 0.22);
+}
+
+body.tv-keys .continue-card.tv-focus {
+  box-shadow: none;
 }
 
 body.tv-keys .vod-card.tv-focus .poster {
-  box-shadow: none;
   filter: brightness(1.12) saturate(1.06);
 }
 
@@ -166,8 +179,104 @@ body.tv-keys input.tv-focus {
   margin-left: auto;
 }
 
+/* ---------- 分类页：左竖栏 + 右侧网格 ---------- */
+
+.cat-page {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  padding-top: 10px;
+}
+
+/* 竖栏：分类、排序、部数全挤在这一列，网格独占右边。
+   上下键只会在右边的海报之间走，不会再「往上跳一格就落到分类上」。 */
+.cat-rail {
+  flex: 0 0 104px;
+  width: 104px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  position: sticky;
+  top: 8px;
+  padding: 2px 0 6px;
+}
+
+.cat-rail-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.rail-chip {
+  width: 100%;
+  height: 36px;
+  padding: 0;
+  justify-content: center;
+  border-radius: 9px;
+  font-size: 14px;
+}
+
+.cat-rail-sort {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.cat-rail-sort .cat-sort-label {
+  font-size: 11px;
+  opacity: 0.5;
+}
+
+.cat-rail-sort .seg {
+  /* 竖栏只有 104 宽，三个按钮横排会折成两行、看着像乱掉；直接竖着排 */
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  background: transparent;
+  border: 0;
+  padding: 0;
+}
+
+.cat-rail-sort .seg button {
+  width: 100%;
+  height: 26px;
+  justify-content: center;
+  padding: 0 6px;
+  font-size: 11px;
+  border-radius: 8px;
+}
+
+.cat-rail-sort .seg button.on {
+  background: rgba(96, 150, 255, 0.18);
+  color: #cfe2ff;
+}
+
+.cat-main {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.cat-main .cat-grid {
+  padding: 2px 6px 4px 6px;
+}
+
+/* 卡片宽度交给网格轨道算：固定 152px 在 4 列 143 的轨道里会横向溢出被裁 */
+.cat-main .vod-card {
+  width: 100%;
+  flex: 0 1 auto;
+}
+
+/* 环画在海报上以后，海报下沿到片名要留够 6px 环+光的位置，不然光晕还是会糊到字上 */
+.vod-card-body {
+  padding-top: 10px;
+}
+
 .cat-count {
   white-space: nowrap;
+  font-size: 11px;
+  opacity: 0.55;
 }
 
 /*
@@ -225,4 +334,39 @@ body.tv-keys input.tv-focus {
     height: auto !important;
     padding-top: 0 !important;
   }
+}
+
+/* ---------- 4. 弹层：更新弹窗 ---------- */
+
+/*
+ * 「版本更新」弹窗之前是 z-index:80，而 toast 200、右键菜单 300、确认框 260 都比它高，
+ * 弹出来以后还压在别的东西下面；再加上 tvnav 的弹层名单里没有 .upd-mask，
+ * 遥控器方向键根本进不去——观感就是「弹窗盖在上面，怎么按都选不了」。
+ * 这里把层级提到顶，面板内按钮吃到 .tv-focus 环。
+ */
+.upd-mask {
+  z-index: 340 !important;
+  backdrop-filter: none !important;
+  background: rgba(0, 0, 0, 0.78) !important;
+}
+
+.upd-panel {
+  z-index: 341 !important;
+  position: relative;
+  width: min(560px, 86vw) !important;
+  max-height: 82vh;
+}
+
+.upd-foot .btn {
+  min-width: 128px;
+  height: 38px;
+}
+
+.upd-panel .btn.tv-focus,
+.upd-panel .upd-x.tv-focus {
+  background: rgba(96, 150, 255, 0.28);
+  color: #fff;
+  box-shadow:
+    inset 0 0 0 2px rgba(255, 255, 255, 0.92),
+    inset 0 0 12px rgba(96, 150, 255, 0.4);
 }

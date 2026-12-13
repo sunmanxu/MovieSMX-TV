@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { Suspense, lazy, useEffect } from 'react'
 import { HashRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { Sidebar } from '@/components/Sidebar'
 import { TopBar } from '@/components/TopBar'
@@ -6,17 +6,20 @@ import { WinBar } from '@/components/WinBar'
 import { CloseConfirm } from '@/components/CloseConfirm'
 import { ErrorBoundary } from '@/components/ErrorBoundary'
 import { Detail } from '@/pages/Detail'
-import { Douban } from '@/pages/Douban'
 import { Categories, warmCategoryFeeds } from '@/pages/Categories'
 import { Continue } from '@/pages/Continue'
 import { Library } from '@/pages/Library'
-import { Live } from '@/pages/Live'
-import { Player } from '@/pages/Player'
 import { Search } from '@/pages/Search'
 import { Settings } from '@/pages/Settings'
-import { SLIM } from '@/lib/slim'
 import { armFocusRestore, focusFirstIfWeak, initTvNav, invalidateFocusCache } from '@/lib/tvnav'
 import { init, useStore } from '@/store'
+
+/*
+ * 播放页单独切一个 chunk。
+ * artplayer + hls.js 一起占了主包六成，而它只在点开片子以后才用得到；
+ * 32 位 WebView 上启动时少解析这 600KB，首页出来的时间差不多能砍一半。
+ */
+const Player = lazy(() => import('@/pages/Player').then((m) => ({ default: m.Player })))
 
 function Layout(): JSX.Element {
   const location = useLocation()
@@ -73,18 +76,18 @@ function Layout(): JSX.Element {
         {!inPlayer ? <TopBar /> : null}
         <div className="app-content">
           <ErrorBoundary resetKey={location.pathname + location.search}>
-            <Routes>
-              <Route path="/" element={<Categories />} />
-              <Route path="/categories" element={<Categories />} />
-              <Route path="/continue" element={<Continue />} />
-              <Route path="/search" element={<Search />} />
-              <Route path="/detail/:siteId/:vodId" element={<Detail />} />
-              <Route path="/play/:siteId/:vodId/:line/:ep" element={<Player />} />
-              {SLIM.live ? <Route path="/live" element={<Live />} /> : null}
-              <Route path="/library" element={<Library />} />
-              {SLIM.doubanPage ? <Route path="/douban" element={<Douban />} /> : null}
-              <Route path="/settings" element={<Settings />} />
-            </Routes>
+            <Suspense fallback={<div className="page" />}>
+              <Routes>
+                <Route path="/" element={<Categories />} />
+                <Route path="/categories" element={<Categories />} />
+                <Route path="/continue" element={<Continue />} />
+                <Route path="/search" element={<Search />} />
+                <Route path="/detail/:siteId/:vodId" element={<Detail />} />
+                <Route path="/play/:siteId/:vodId/:line/:ep" element={<Player />} />
+                <Route path="/library" element={<Library />} />
+                <Route path="/settings" element={<Settings />} />
+              </Routes>
+            </Suspense>
           </ErrorBoundary>
         </div>
       </main>

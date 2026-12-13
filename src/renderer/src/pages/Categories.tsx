@@ -3,26 +3,15 @@ import type { CatKey, RatingHint, SiteCatKey, Vod } from '@shared/types'
 import { VodCard } from '@/components/VodCard'
 import { Icon } from '@/components/Icon'
 import { useStore } from '@/store'
-import { SLIM } from '@/lib/slim'
 import { metaKeyOf } from '@/lib/rating'
 
-const CHIPS: { key: CatKey; label: string }[] = (
-  [
-    { key: 'movie' as CatKey, label: '电影' },
-    { key: 'tv' as CatKey, label: '剧集' },
-    { key: 'show' as CatKey, label: '综艺' },
-    { key: 'anime' as CatKey, label: '动漫' },
-    { key: 'doc' as CatKey, label: '纪录片' },
-    { key: 'marvel' as CatKey, label: '漫威' },
-    { key: 'dc' as CatKey, label: 'DC' }
-  ] as { key: CatKey; label: string; on?: boolean }[]
-)
-  .filter((c) => SLIM.ipPools || (c.key !== 'marvel' && c.key !== 'dc'))
-  .map((c) => ({ key: c.key, label: c.label }))
-
-/** 漫威 / DC 走本地规则表的片池，不走站点分类接口 */
-const IP_KEYS = new Set<CatKey>(['marvel', 'dc'])
-const isIp = (k: CatKey): k is 'marvel' | 'dc' => IP_KEYS.has(k)
+const CHIPS: { key: CatKey; label: string }[] = [
+  { key: 'movie' as CatKey, label: '电影' },
+  { key: 'tv' as CatKey, label: '剧集' },
+  { key: 'show' as CatKey, label: '综艺' },
+  { key: 'anime' as CatKey, label: '动漫' },
+  { key: 'doc' as CatKey, label: '纪录片' }
+]
 
 type SortKey = 'default' | 'rating' | 'yearNew' | 'yearOld'
 
@@ -34,16 +23,17 @@ const SORTS: { key: SortKey; label: string; tip: string }[] = [
 
 const LAST_KEY = 'moviesmx.cat'
 const SORT_KEY = 'moviesmx.catsort'
-/** 一次挂多少张卡，滚到尾巴再加一屏 */
-const PAGE_STEP = 24
+/** 一次挂多少张卡，滚到尾巴再加一屏；电视上少一点更跟手 */
+const PAGE_STEP = 16
 
 /**
- * 五个分类的首屏常驻内存：软件一开就按顺序摸一遍，
- * 之后切分类直接出图，不用先看一屏骨架再等 IPC。
+ * 首屏常驻内存：只预热最常用的两个分类。
+ * 原来五个分类开机全摸一遍，等于开机就打了五轮采集站——电视这颗 SoC 上，
+ * 打开首页那几秒的卡顿有一半是它引起的。
  */
 const FEED_CACHE = new Map<CatKey, { items: Vod[]; hasMore: boolean; at: number }>()
 const FEED_TTL = 10 * 60_000
-const WARM_KEYS: CatKey[] = ['movie', 'tv', 'show', 'anime', 'doc']
+const WARM_KEYS: CatKey[] = ['movie', 'tv']
 
 /**
  * 冷启动第一屏。
@@ -82,8 +72,10 @@ let warmStarted = false
 export function warmCategoryFeeds(): void {
   if (warmStarted) return
   warmStarted = true
+  // 只在首页空转的时候预热；间隔拉长到 2.4 秒，第一屏要先把首页的图铺满了再说
   WARM_KEYS.forEach((key, i) => {
     window.setTimeout(() => {
+      if (document.visibilityState !== 'visible') return
       const hit = FEED_CACHE.get(key)
       if (hit && Date.now() - hit.at < FEED_TTL) return
       void window.api
@@ -95,7 +87,7 @@ export function warmCategoryFeeds(): void {
         .catch(() => {
           /* 预热失败无所谓，切过去的时候还会再拉一次 */
         })
-    }, 1400 + i * 900)
+    }, 2400 + i * 1200)
   })
 }
 
@@ -132,17 +124,11 @@ export function Categories(): JSX.Element {
   const [err, setErr] = useState('')
   const ratings = useStore((s) => s.ratings)
   /**
-   * 电视这边一次只挂 24 张卡，滚到尾巴再加 24 张。
+   * 电视这边一次只挂 16 张卡，滚到尾巴再加 16 张。
    * 一口气挂 140 个 <img> + 140 个组件，在这颗弱 SoC 上光版面计算就要几百毫秒，
    * 一次按键都要等——分批之后首屏两三百毫秒就出来了，后面的图反正也不在屏幕上。
    */
   const [limit, setLimit] = useState(PAGE_STEP)
-
-  /**
-   * 漫威 / DC 两块片池在 SLIM 里关掉了：它们要现场扫四个站，首屏会明显变慢。
-   * 关掉后这里永远不挂载，切分类只走站点分类接口。
-   */
-  const [ipOn] = useState(false)
 
   const pageRef = useRef(0)
   const seqRef = useRef(0)
@@ -152,7 +138,6 @@ export function Categories(): JSX.Element {
   const sentinel = useRef<HTMLDivElement>(null)
 
   const load = useCallback(async (target: CatKey, next: number, reset: boolean): Promise<void> => {
-    if (isIp(target)) return
     const siteCat = target as SiteCatKey
     // 换分类时新请求直接顶掉旧的；同分类滚动时不允许并发
     if (!reset && busyRef.current) return
@@ -258,7 +243,6 @@ export function Categories(): JSX.Element {
 
   // 触底再拉一页
   useEffect(() => {
-    if (isIp(cat)) return
     const el = sentinel.current
     if (!el) return
     const root = document.querySelector('.app-content')
@@ -278,16 +262,18 @@ export function Categories(): JSX.Element {
   }, [load])
 
   return (
-    <div className="page">
-      <div className="cat-bar">
-        <div className="chip-row" role="tablist" aria-label="片源分类">
+    <div className="page cat-page">
+      {/* 分类改成左侧竖栏：片子网格独占中间，上下键永远只在海报之间走，
+          不会再像顶部横条那样被方向键"抓"过去 */}
+      <aside className="cat-rail">
+        <div className="cat-rail-list" role="tablist" aria-label="片源分类">
           {CHIPS.map((c) => (
             <button
               key={c.key}
               type="button"
               role="tab"
               aria-selected={cat === c.key}
-              className={`chip${cat === c.key ? ' active' : ''}`}
+              className={`chip rail-chip${cat === c.key ? ' active' : ''}`}
               onClick={() => {
                 if (c.key !== cat) setCat(c.key)
               }}
@@ -296,78 +282,72 @@ export function Categories(): JSX.Element {
             </button>
           ))}
         </div>
-        <div className="cat-tools">
-          {isIp(cat) ? null : (
-            <>
-              <span className="cat-sort-label">排序</span>
-              <div className="seg seg-sm" role="group" aria-label="排序方式">
-                {SORTS.map((s) => (
-                  <button
-                    key={s.key}
-                    type="button"
-                    title={s.tip}
-                    className={sort === s.key ? 'on' : ''}
-                    onClick={() => {
-                      setSort(s.key)
-                      localStorage.setItem(SORT_KEY, s.key)
-                    }}
-                  >
-                    {s.label}
-                  </button>
-                ))}
-              </div>
-              {items.length ? (
-                <span className="cat-count">
-                  {sort === 'rating' ? `${items.length} 部 · 已评分 ${ratedCount}` : `${items.length} 部`}
-                </span>
-              ) : null}
-            </>
-          )}
-        </div>
-      </div>
 
-      {ipOn ? <div className="ip-panes" /> : null}
-
-      {!isIp(cat) && items.length ? (
-        <div className="home-grid cat-grid">
-          {shown.slice(0, limit).map((vod) => (
-            <VodCard key={`${vod.siteId}-${vod.vodId}`} vod={vod} />
-          ))}
-        </div>
-      ) : null}
-
-      {!isIp(cat) && !items.length && loading ? (
-        <div className="home-grid cat-grid">
-          {Array.from({ length: 12 }, (_, i) => (
-            <div className="vod-card" key={i}>
-              <span className="skeleton sk-poster" />
-              <div className="vod-card-body">
-                <span className="skeleton sk-line" />
-              </div>
-            </div>
-          ))}
-        </div>
-      ) : null}
-
-      {!isIp(cat) && err ? (
-        <div className="cat-empty">
-          <Icon name="folder" size={24} />
-          <p>{err}</p>
-          <button type="button" className="btn btn-sm" onClick={() => void load(cat, 0, true)}>
-            <Icon name="refresh" size={13} /> 重试
-          </button>
-        </div>
-      ) : null}
-
-      {isIp(cat) ? null : (
-        <>
-          <div className="cat-foot">
-            {loading && items.length ? <span className="spin" /> : null}
-            {!loading && items.length && !hasMore ? <span>到底了</span> : null}
+        <div className="cat-rail-sort">
+          <span className="cat-sort-label">排序</span>
+          <div className="seg seg-sm" role="group" aria-label="排序方式">
+            {SORTS.map((s) => (
+              <button
+                key={s.key}
+                type="button"
+                title={s.tip}
+                className={sort === s.key ? 'on' : ''}
+                onClick={() => {
+                  setSort(s.key)
+                  localStorage.setItem(SORT_KEY, s.key)
+                }}
+              >
+                {s.label}
+              </button>
+            ))}
           </div>
-          <div ref={sentinel} style={{ height: 1 }} />
-        </>
-      )}
+        </div>
+
+        {items.length ? (
+          <span className="cat-count">
+            {sort === 'rating' ? `${items.length} 部 · 已评分 ${ratedCount}` : `${items.length} 部`}
+          </span>
+        ) : null}
+      </aside>
+
+      <div className="cat-main">
+        {items.length ? (
+          <div className="home-grid cat-grid">
+            {shown.slice(0, limit).map((vod) => (
+              <VodCard key={`${vod.siteId}-${vod.vodId}`} vod={vod} />
+            ))}
+          </div>
+        ) : null}
+
+        {!items.length && loading ? (
+          <div className="home-grid cat-grid">
+            {Array.from({ length: 12 }, (_, i) => (
+              <div className="vod-card" key={i}>
+                <span className="skeleton sk-poster" />
+                <div className="vod-card-body">
+                  <span className="skeleton sk-line" />
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : null}
+
+        {err ? (
+          <div className="cat-empty">
+            <Icon name="folder" size={24} />
+            <p>{err}</p>
+            <button type="button" className="btn btn-sm" onClick={() => void load(cat, 0, true)}>
+              <Icon name="refresh" size={13} /> 重试
+            </button>
+          </div>
+        ) : null}
+
+        <div className="cat-foot">
+          {loading && items.length ? <span className="spin" /> : null}
+          {!loading && items.length && !hasMore ? <span>到底了</span> : null}
+        </div>
+        <div ref={sentinel} style={{ height: 1 }} />
+      </div>
     </div>
   )
 }
