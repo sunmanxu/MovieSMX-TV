@@ -390,12 +390,27 @@ export function moveFocus(dir: Dir): void {
     if (cards.length) {
       pool = cards
     } else {
-      const up = cands.filter((c) => tierOf(c.el) <= 1)
-      if (!up.length) return
-      pool = up
+      /*
+       * 第一排再往上：只认顶栏（搜索框 / 版本号），不往左侧的分类栏走。
+       * 分类栏现在窄了一半，几何上离第一排海报更近，松一点就又变成"往上按一下窜到分类"；
+       * 想切分类按左键进竖栏，路径是分开的。
+       */
+      const top = cands.filter((c) => tierOf(c.el) === 0)
+      if (!top.length) return
+      pool = top
     }
   } else if (dir === 'up' || dir === 'down') {
-    for (const t of [2, 1, 0]) {
+    /*
+     * 同层优先。
+     * 焦点在「电影」那个分类按钮上按一下「下」，按几何最近的是右边第一排海报（它们离得也近），
+     * 于是一按就窜进卡片网格里 —— 用户的预期是「电影 → 剧集」。
+     * 所以先把「和当前焦点同一层」的候选挑出来：chip 之间先互相走，海报之间先互相走，
+     * 这一层走空了才让给下一层（chip 往下走到排序按钮、或者走到第一排海报）。
+     */
+    const curTier = tierOf(cur)
+    // 顶栏（搜索框 / 更新按钮）往下按，先回海报网格，别先落进左边那条分类竖栏
+    const order = curTier === 1 ? [1, 2, 0] : [2, 1, 0]
+    for (const t of order) {
       const sub = cands.filter((c) => tierOf(c.el) === t)
       if (sub.length) {
         pool = sub

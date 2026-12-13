@@ -370,3 +370,57 @@ body.tv-keys input.tv-focus {
     inset 0 0 0 2px rgba(255, 255, 255, 0.92),
     inset 0 0 12px rgba(96, 150, 255, 0.4);
 }
+
+/* ---------- 5. 两栏收窄：把屏幕让给海报 ---------- */
+
+/*
+ * 左侧栏原来 176px，顶上还压着 logo + 软件名 + 站点数，等于白占一整块。
+ * 电视上这两栏只承担「切页面 / 切分类」，越窄越好：导航收到 104，分类竖栏收到 86，
+ * 剩下的全给海报 —— 4 列从 143 宽涨到 166 宽，图更大、一屏看到的信息更多。
+ */
+.sidebar {
+  width: 104px;
+  flex: 0 0 104px;
+  padding: 10px 6px 12px;
+}
+
+.sidebar-nav {
+  gap: 2px;
+}
+
+.nav-item {
+  gap: 7px;
+  height: 36px;
+  padding: 0 8px;
+  font-size: 13px;
+  border-radius: 9px;
+}
+
+.nav-item span {
+  white-space: nowrap;
+}
+
+.cat-rail {
+  flex: 0 0 86px !important;
+  width: 86px !important;
+}
+
+.rail-chip {
+  height: 34px;
+  padding: 0 2px;
+  font-size: 13px;
+}
+
+.cat-page {
+  gap: 12px;
+}
+
+.cat-rail-sort .seg button {
+  height: 24px;
+  font-size: 11px;
+}
+
+/* 网格列宽提到 148：4 列轨道落在 166 左右，海报 2:3 折算 250 高，比原来大半圈 */
+.home-grid {
+  grid-template-columns: repeat(auto-fill, minmax(148px, 1fr));
+}
