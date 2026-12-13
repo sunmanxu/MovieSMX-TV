@@ -70,6 +70,27 @@ function collect(): HTMLElement[] {
   return out
 }
 
+/**
+ * 和 collect() 一样，但不看是否在屏幕里。
+ *
+ * 只有「按身份找回焦点」要用这一版：从列表第 3 行点进详情再返回，
+ * 列表已经滚回顶部，那张卡在屏幕外——visible() 会把它筛掉，
+ * 于是又落回第一张。找回来之后 paint() 会把它滚进视野。
+ */
+function collectAll(): HTMLElement[] {
+  const out: HTMLElement[] = []
+  const seen = new Set<HTMLElement>()
+  document.querySelectorAll<HTMLElement>(CANDIDATES).forEach((raw) => {
+    const el = normalize(raw)
+    if (seen.has(el)) return
+    const cs = getComputedStyle(el)
+    if (cs.visibility === 'hidden' || cs.display === 'none') return
+    seen.add(el)
+    out.push(el)
+  })
+  return out
+}
+
 /** DOM 变了（切页、加载完一屏）就让缓存失效 */
 export function invalidateFocusCache(): void {
   cache = { at: 0, list: [] }
@@ -80,6 +101,7 @@ function paint(el: HTMLElement | null): void {
   cur = el
   if (!el) return
   focusSig = sigOf(el)
+  if (isCard(el)) cardSig = focusSig
   el.classList.add('tv-focus')
   ensureVisible(el)
 }
@@ -87,13 +109,38 @@ function paint(el: HTMLElement | null): void {
 /**
  * 只在真的露不出来时才滚，而且尽量少滚。
  * 用 block:'center' 的话，从第一行按一下「下」就会把整页顶上去半屏，
- * 看着像页面自己乱跳；这里先用 nearest，元素整个在屏幕外才居中。
+ * 看着像页面自己乱跳；这里自己算差值，只补到刚好露全。
+ *
+ * 上边要留 82px：分类页的分类栏是 sticky 的，卡片滚到它底下会被挡住，
+ * scrollIntoView 不认吸顶元素，所以这层自己算。
  */
+const TOP_SAFE = 82
+
 function ensureVisible(el: HTMLElement): void {
   const r = el.getBoundingClientRect()
-  if (r.top >= 8 && r.bottom <= window.innerHeight - 8) return
-  const out = r.bottom < 0 || r.top > window.innerHeight
-  el.scrollIntoView({ block: out ? 'center' : 'nearest', inline: 'nearest' })
+  const bottomSafe = window.innerHeight - 10
+  if (r.top >= TOP_SAFE && r.bottom <= bottomSafe) return
+  const scroller = document.querySelector<HTMLElement>('.app-content')
+  if (scroller) {
+    if (r.top < TOP_SAFE) {
+      // 普通卡片（比可视区矮）就直接补到 82 以下；比屏幕还高的才退让，别把底切掉
+      const avail = bottomSafe - TOP_SAFE
+      const delta = r.height <= avail ? TOP_SAFE - r.top : Math.max(0, r.bottom - bottomSafe)
+      scroller.scrollTop -= delta + 4
+    } else if (r.bottom > bottomSafe) {
+      scroller.scrollTop += r.bottom - bottomSafe + 4
+    }
+  } else {
+    el.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  }
+  // chip 那一排是横向滚动容器，选中靠右的分类要把它带进视野
+  const row = el.closest<HTMLElement>('.chip-row')
+  if (row) {
+    const er = el.getBoundingClientRect()
+    const rr = row.getBoundingClientRect()
+    if (er.left < rr.left) row.scrollLeft -= rr.left - er.left + 10
+    else if (er.right > rr.right) row.scrollLeft += er.right - rr.right + 10
+  }
 }
 
 export function focusedElement(): HTMLElement | null {
@@ -109,6 +156,8 @@ export function focusedElement(): HTMLElement | null {
  * 所以记下当前焦点的身份（标签 + 链接 + 文案），重建后按身份找回来。
  */
 let focusSig = ''
+/** 最近一次停在的海报（返回列表时用它接回去，比停在侧栏「首页」合理得多） */
+let cardSig = ''
 
 function sigOf(el: HTMLElement): string {
   const href = el.getAttribute('href') ?? ''
@@ -124,6 +173,36 @@ function restoreFocus(): boolean {
   return true
 }
 
+/**
+ * 刚跳完页面的一小段时间里允许「按身份找回焦点」。
+ * 典型场景：从列表第 3 行点进详情，再按返回——列表是重新挂载的，
+ * 卡片要等一两百毫秒才出来，早一步 restore 找不到就落到第一张（或侧栏）了。
+ * 所以跳页时先把「用户原来停在谁身上」记下来，之后每次定时校验再试，
+ * 页面一渲染出来就把他接回去。
+ */
+let restoreUntil = 0
+let pendingSig = ''
+let pendingCardSig = ''
+
+export function armFocusRestore(ms = 4200): void {
+  pendingSig = focusSig
+  pendingCardSig = cardSig
+  restoreUntil = performance.now() + ms
+}
+
+/** 按跳页前记下的身份找回来：先认原来那个元素，再退一步认那张海报 */
+function restorePending(): boolean {
+  const trySig = (sig: string): boolean => {
+    if (!sig) return false
+    const hit = collectAll().find((el) => sigOf(el) === sig)
+    if (!hit) return false
+    pendingSig = ''
+    pendingCardSig = ''
+    paint(hit)
+    return true
+  }
+  return trySig(pendingSig) || trySig(pendingCardSig)
+}
 /** 这些位置只是"垫底"的落脚点，出现主按钮 / 卡片时应该让位 */
 const WEAK = '.nav-item, .chip, a[href], button, .seg button'
 
@@ -132,15 +211,30 @@ const WEAK = '.nav-item, .chip, a[href], button, .seg button'
  * 等播放键出现就没人管了——用户按第一下方向键是从侧栏开始的，很别扭。
  * 所以页面稳定前多补几次：只要现在停的是垫底位置、而且用户还没动过遥控器，就重新落焦点。
  */
-export function focusFirstIfWeak(): void {
-  // 用户已经拿遥控器在走了，就别再自动挪他的焦点
-  if (keyMode && cur && document.contains(cur)) return
+export function focusFirstIfWeak(force = false): void {
+  // 用户已经拿遥控器在走了，就别再自动挪他的焦点。
+  // 但「刚跳完页面」这一次例外：进详情页时卡片还没渲染，第一落点常停在侧栏「首页」，
+  // 这时用户的第一下按键是从侧栏开始走的，很别扭。
+  if (!force && keyMode && cur && document.contains(cur)) return
+  /*
+   * 跳页后的第一轮（这时上一页的节点大多已经卸载，cur 指向的是死节点）：
+   * 先按跳页前记下的身份找，别急着落第一个——否则返回到列表就直接回第一张。
+   */
+  if (force && performance.now() < restoreUntil) {
+    if (restorePending()) return
+  } else if (force) {
+    pendingSig = ''
+    pendingCardSig = ''
+  }
   if (!cur || !document.contains(cur)) {
     if (restoreFocus()) return
     focusFirst()
     return
   }
   if (!cur.matches(WEAK)) return
+  // force 只用来救「刚进页面、焦点还在侧栏」这一种情况；
+  // 用户自己按到分类 chip 上属于主动行为，不能被定时器拽走
+  if (force && !cur.matches('.nav-item')) return
   // 停在侧栏或分类 chip 上：主内容区里有播放键 / 卡片就让位；没有（设置、收藏这类页）就留着
   if (cur.matches('.nav-item, .chip') && !document.querySelector('.btn-primary, .vod-card')) return
   focusFirst()
@@ -180,6 +274,33 @@ function centerOf(el: HTMLElement): { x: number; y: number } {
   return { x: r.left + r.width / 2, y: r.top + r.height / 2 }
 }
 
+/** 整卡（normalize 之后卡片内部按钮已经折算成卡片本身） */
+function isCard(el: HTMLElement): boolean {
+  return el.matches('.vod-card, .continue-card')
+}
+
+/**
+ * 上下移动时的「层级偏好」。
+ *
+ * 分类页那颗吸顶的分类栏一直悬在卡片正上方，从海报往上按，它的 chip 在几何上
+ * 往往比上一排海报更「近」（副轴偏移小的时候尤其明显），于是焦点就窜到「电影/剧集」
+ * 上去了，用户感觉是往上翻页没翻成。顶栏的搜索框、版本号也是同理。
+ * 规则：上下移动时先按层级筛（海报 > 分类 chip / 侧栏 / 按钮 > 顶栏那些杂项），
+ * 同层之内再比距离。左右不动这套，侧栏照样按左能到。
+ */
+const TIER_MID = '.chip, .nav-item, .episode, .source-chip, .seg button, .btn, [role="tab"]'
+
+function tierOf(el: HTMLElement): number {
+  if (isCard(el)) return 2
+  if (el.matches(TIER_MID)) return 1
+  return 0
+}
+
+interface Cand {
+  el: HTMLElement
+  score: number
+}
+
 export function moveFocus(dir: Dir): void {
   keyMode = true
   document.body.classList.add('tv-keys')
@@ -190,8 +311,7 @@ export function moveFocus(dir: Dir): void {
     return
   }
   const from = centerOf(cur)
-  let best: HTMLElement | null = null
-  let bestScore = Infinity
+  const cands: Cand[] = []
   for (const el of list) {
     if (el === cur) continue
     const c = centerOf(el)
@@ -218,13 +338,22 @@ export function moveFocus(dir: Dir): void {
     }
     // 斜后方的不算（副轴偏移超过主轴两倍就丢掉，免得左右移动时跳到下一行）
     if (side > main * 2.2) continue
-    const score = main + side * 2
-    if (score < bestScore) {
-      bestScore = score
-      best = el
+    cands.push({ el, score: main + side * 2 })
+  }
+  // 上下走：层级高的候选先上，层级里没人才往下让
+  let pool = cands
+  if (dir === 'up' || dir === 'down') {
+    for (const t of [2, 1, 0]) {
+      const sub = cands.filter((c) => tierOf(c.el) === t)
+      if (sub.length) {
+        pool = sub
+        break
+      }
     }
   }
-  if (best) paint(best)
+  if (!pool.length) return
+  pool.sort((a, b) => a.score - b.score)
+  paint(pool[0].el)
 }
 
 function activate(): void {

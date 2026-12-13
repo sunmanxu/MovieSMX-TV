@@ -15,7 +15,7 @@ import { Player } from '@/pages/Player'
 import { Search } from '@/pages/Search'
 import { Settings } from '@/pages/Settings'
 import { SLIM } from '@/lib/slim'
-import { focusFirstIfWeak, initTvNav, invalidateFocusCache } from '@/lib/tvnav'
+import { armFocusRestore, focusFirstIfWeak, initTvNav, invalidateFocusCache } from '@/lib/tvnav'
 import { init, useStore } from '@/store'
 
 function Layout(): JSX.Element {
@@ -28,12 +28,20 @@ function Layout(): JSX.Element {
   useEffect(() => initTvNav(), [])
   useEffect(() => {
     invalidateFocusCache()
-    // 换页先回顶：不然从列表深处点进来，详情页会停在半截，标题和海报全在屏幕外
-    document.querySelector('.app-content')?.scrollTo({ top: 0 })
+    /*
+     * 换页先回顶：不然从列表深处点进来，详情页会停在半截，标题和海报全在屏幕外。
+     * 必须直接写 scrollTop——.app-content 上有 scroll-behavior:smooth，
+     * scrollTo 是「一动画就往回滚」，跟随后 ensureVisible 的微调打架，
+     * 最后会停在离顶一百多像素的地方，标题正好被顶栏切掉。
+     */
+    const scroller = document.querySelector<HTMLElement>('.app-content')
+    if (scroller) scroller.scrollTop = 0
+    // 换页后的 4 秒内允许按身份把上一页那张卡/按钮接回来（返回列表时不跳回第一张）
+    armFocusRestore()
     const timers = [240, 1000, 2000, 3400].map((ms) =>
       window.setTimeout(() => {
         invalidateFocusCache()
-        focusFirstIfWeak()
+        focusFirstIfWeak(true)
       }, ms)
     )
     return () => timers.forEach((t) => window.clearTimeout(t))
