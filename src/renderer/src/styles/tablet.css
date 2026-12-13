@@ -1,0 +1,270 @@
+/* 平板端专属覆盖：桌面版 app.css 原样保留，这里只处理触摸、安全区与竖屏 */
+
+html,
+body {
+  height: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+
+#root {
+  height: 100%;
+}
+
+/* 输入框仍然要能选中、能长按 */
+input,
+textarea {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+/*
+ * 系统栏安全区。
+ *
+ * Android 15+ 对 targetSdk 35+ 强制 edge-to-edge，WebView 会铺到屏幕最边上，
+ * 平板底部的系统任务栏 / 手势条会压在界面上。MainActivity 把系统栏的真实高度
+ * 写进下面四个变量（已换算成 CSS 像素），这里留出对应空白。
+ * 横竖屏切换时变量会被重新写入，所以不用写死方向。
+ */
+:root {
+  --inset-top: 0px;
+  --inset-bottom: 0px;
+  --inset-left: 0px;
+  --inset-right: 0px;
+}
+
+/*
+ * 系统栏（状态栏 / 任务栏）统一约定 —— 参照 MusicSMX 安卓版：
+ *
+ * 原生侧把系统栏做成完全透明、关掉对比度遮罩，WebView 铺满整屏；
+ * 所以这里**不能**给 .app 加 padding —— 那会在底部 / 顶部垫出一条纯色空白带。
+ * 正确做法是让背景一路铺到屏幕最边上，只在「顶栏 / 侧栏 / 内容区」这些
+ * 可交互容器内部留白，系统栏图标就像浮在界面上一样。
+ */
+.app {
+  box-sizing: border-box;
+  height: 100dvh;
+}
+
+/* 顶栏：状态栏高度吃进自身高度和 padding，顶栏底色一直延伸到屏幕最上沿 */
+.topbar {
+  height: calc(58px + var(--inset-top));
+  flex: 0 0 calc(58px + var(--inset-top));
+  padding-top: var(--inset-top);
+  padding-right: 20px;
+}
+
+/* 侧栏：顶部让开状态栏，底部让开任务栏 / 手势条 */
+.sidebar {
+  padding-top: calc(12px + var(--inset-top));
+  padding-bottom: calc(12px + var(--inset-bottom));
+  padding-left: calc(9px + var(--inset-left));
+}
+
+/* 内容区：底部留出任务栏的位置，最后一行不会被压住；背景仍铺到屏幕底 */
+.app-content {
+  padding-bottom: calc(10px + var(--inset-bottom));
+}
+
+/*
+ * 播放页是 position: fixed 铺满整个视口的。
+ * 平时让出系统栏；进播放页时原生会把系统栏收起（insets 归零），页面随之全屏。
+ */
+.player-page {
+  inset: var(--inset-top) var(--inset-right) var(--inset-bottom) var(--inset-left);
+}
+
+/* Artplayer 自身全屏（视频满屏）时同理 */
+.art-video-player.art-fullscreen,
+.art-video-player.art-fullscreen-web {
+  top: var(--inset-top) !important;
+  right: var(--inset-right) !important;
+  left: var(--inset-left) !important;
+  bottom: var(--inset-bottom) !important;
+  width: auto !important;
+  height: auto !important;
+}
+
+/* 播放页顶栏：沉浸全屏时 insets 归零，但竖屏摄像头挖孔还在顶部中间，
+   至少留 20px，返回/更多这些按钮不会被挖孔压住 */
+.player-top {
+  height: calc(52px + max(var(--inset-top), 20px));
+  padding-top: max(var(--inset-top), 20px);
+  padding-right: 150px;
+  padding-left: 10px;
+}
+
+/*
+ * 播放页收起时的动效（平板专属）。
+ *
+ * Artplayer 原生是「控制条自己下移 --art-bottom-offset + 整层淡出」，两段各走各的计时，
+ * 收的瞬间会看到控件先位移、再淡掉，看着像抽了一下。这里统一成一条：
+ * 顶部标题栏向上滑出画面，底部控制条向下滑出画面，位移和淡出同一个时长同一条曲线，
+ * 全程只有 translateY，不带任何 scale —— 不会出现「放大一下」。
+ */
+.art-video-player .art-bottom .art-controls,
+.art-video-player .art-bottom .art-progress {
+  transform: translateY(0) !important;
+  transition: transform 240ms var(--ease) !important;
+  will-change: transform;
+}
+
+body.mx-idle .art-video-player .art-bottom .art-controls,
+body.mx-idle .art-video-player .art-bottom .art-progress {
+  transform: translateY(64px) !important;
+}
+
+.art-video-player .art-bottom {
+  transition: opacity 240ms var(--ease) !important;
+}
+
+.player-top {
+  transform: translateY(0);
+  transition: opacity 220ms var(--ease), transform 240ms var(--ease);
+  will-change: transform, opacity;
+}
+
+body.mx-idle .player-top {
+  opacity: 0;
+  transform: translateY(-100%);
+  pointer-events: none;
+}
+
+/*
+ * 点画面时 Artplayer 会在正中弹一个播放/暂停大图标，原本是从 2 倍缩回 1 倍，
+ * 看着就是「画面里东西在缩放」，平板这边只留淡入淡出。
+ */
+.art-video-player .art-mask .art-state,
+.art-video-player.art-mask-show .art-state {
+  transform: none;
+  transition: opacity var(--art-transition-duration) ease;
+}
+
+/* 桌面版的窗口按钮、键盘提示，平板上一律不需要 */.win-bar,
+.win-btn,
+.ver-ok,
+.ver-new,
+.search-kbd {
+  display: none !important;
+}
+
+/* 版本状态（版本号左边）：只留文字，无边框无底色，半透明压淡，不抢眼 */
+.upd-btn {
+  height: 26px;
+  padding: 0 4px;
+  font-size: 11.5px;
+  border: 0 !important;
+  background: none !important;
+  opacity: 0.5;
+  transition: opacity 160ms var(--ease);
+}
+
+.upd-btn.is-new {
+  color: #f5a524;
+  opacity: 0.62;
+}
+
+.upd-btn.is-new:hover,
+.upd-btn.is-new:active {
+  color: #ffc44d;
+  background: none !important;
+  border: 0 !important;
+  opacity: 1;
+}
+
+.upd-btn.is-latest {
+  color: #4ade80;
+  opacity: 0.5;
+}
+
+.upd-btn.is-latest:hover,
+.upd-btn.is-latest:active {
+  color: #86efac;
+  opacity: 1;
+}
+
+/* 点击态：桌面版靠 hover，平板没有 hover，给按下的反馈 */
+@media (hover: none) {
+  button:active,
+  .vod-card:active,
+  .poster:active {
+    transform: scale(0.97);
+    transition: transform 0.08s ease;
+  }
+
+  /*
+   * 播放页里的按钮不吃任何按压缩放：Artplayer 给图标自带一个 scale(.8) 的按下态，
+   * 点一下画面再点一下（双击）时看着就像整排按钮在缩，这里全按住不动。
+   */
+  .player-page button:active,
+  .art-video-player .art-controls .art-control .art-icon:active,
+  .art-video-player .art-controls .art-control:active .mx-ctl {
+    transform: none !important;
+  }
+
+  /* 弹幕设置键按下时齿轮转 90°，松手转回来（桌面版是 hover 触发） */
+  .art-video-player .art-control:active .mx-dm-ic.gear .mx-dm-flag {
+    transform: rotate(90deg);
+  }
+}
+
+/* ------------------------------------------------------------ 竖屏 */
+
+@media (orientation: portrait) {
+  /* 竖屏侧栏保留完整文字（不用图标条），只是把留白按 insets 让开系统栏 */
+  .sidebar {
+    padding-top: calc(12px + var(--inset-top));
+    padding-bottom: calc(12px + var(--inset-bottom));
+  }
+
+  .topbar {
+    padding-top: var(--inset-top);
+    padding-left: 16px;
+    padding-right: 16px;
+    padding-bottom: 0;
+  }
+
+  /* 侧栏占掉 176px，搜索框收窄一点别挤到版本号 */
+  .search-box {
+    width: min(360px, 44vw);
+  }
+
+  /* 竖屏一列能放的卡片少一点，卡片本身大一点更好点 */
+  .home-grid {
+    grid-template-columns: repeat(auto-fill, minmax(118px, 1fr));
+  }
+
+  .poster-grid,
+  .continue-grid {
+    grid-template-columns: repeat(auto-fill, minmax(124px, 1fr));
+  }
+
+  /* 详情页：海报和文字之间挤一点，别让文字区太窄 */
+  .detail-hero {
+    gap: 20px;
+  }
+
+  .detail-actions {
+    flex-wrap: wrap;
+  }
+
+  /* 分类 tab、排序、「其它片源」这些横向排列的，允许换行，别撑破 */
+  .cat-bar,
+  .chip-row,
+  .cat-tools,
+  .source-row {
+    flex-wrap: wrap;
+  }
+
+  /* 竖屏下这些行的高度别写死，换行后还能撑开 */
+  .cat-bar {
+    height: auto;
+    padding-top: 10px;
+    padding-bottom: 10px;
+    row-gap: 8px;
+  }
+}

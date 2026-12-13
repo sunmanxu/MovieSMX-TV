@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">MovieSMX 电视版</string>
+    <string name="title_activity_main">MovieSMX 电视版</string>
+    <string name="package_name">cn.sunmanxu.moviesmx.tv</string>
+    <string name="custom_url_scheme">cn.sunmanxu.moviesmx.tv</string>
+</resources>

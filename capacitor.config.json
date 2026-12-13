@@ -1,0 +1,14 @@
+{
+  "appId": "cn.sunmanxu.moviesmx.tv",
+  "appName": "MovieSMX 电视版",
+  "webDir": "www",
+  "server": {
+    "androidScheme": "http",
+    "cleartext": true
+  },
+  "android": {
+    "allowMixedContent": true,
+    "webContentsDebuggingEnabled": true,
+    "useLegacyBridge": false
+  }
+}

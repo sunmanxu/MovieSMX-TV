@@ -1,0 +1,102 @@
+# MovieSMX 安卓电视版
+
+从平板版 `E:\Projects\smx-hall-mobile` fork，Capacitor 8 + React 18 + Vite + Artplayer + hls.js。
+目标：电视盒子 / Android TV 上的遥控器操作 + 低配性能 + 弹幕。
+
+**当前状态：骨架已完成并已在实机跑通（安装、启动、采集站出数据、桌面 banner 可见）。六项改造尚未开始，下一步从遥控器焦点系统做起。**
+
+## 标识
+
+| 项 | 值 |
+| --- | --- |
+| 包名 / applicationId / namespace | `cn.sunmanxu.moviesmx.tv` |
+| 应用名 | MovieSMX 电视版 |
+| 版本 | `1.0.0` / `versionCode 1`（`src/native/version.ts`、`package.json`、`android/app/build.gradle` 三处一致） |
+| 签名 | `E:\Projects\_keys\moviesmx-tv.jks`，别名 `moviesmx`，密码 `smx7749`（已备份，与手机/平板签名分开） |
+| Java 包目录 | `android/app/src/main/java/cn/sunmanxu/moviesmx/tv/` |
+
+## 实机环境（本机电视实测，写代码按这个来）
+
+| 项 | 值 |
+| --- | --- |
+| 机型 | MiTV-MFTR0（小米电视），Android 11 |
+| 分辨率 / 密度 | 1920×1080 / density 320（xhdpi） |
+| CPU ABI | **只有 armeabi-v7a（32 位）** |
+| WebView | 83.0.4103.120 |
+| 无线调试 | `adb connect 192.168.31.209:5555` |
+
+结论：`abiFilters` 必须带 `armeabi-v7a`，Vite `build.target` 按 `chrome83` 降级。
+
+## 和平板版的差异（fork 时已改）
+
+1. 包名 / 应用名 / 包目录全量改名，`strings.xml` 同步。
+2. `AndroidManifest.xml`：加 `android.software.leanback`（required=false）、`android.hardware.touchscreen`（required=false）、
+   `android.intent.category.LEANBACK_LAUNCHER`、`android:banner="@drawable/banner"`，屏幕方向固定 `landscape`。
+3. `res/drawable-xhdpi/banner.png`：320×180，电视桌面显示的就是这张（已实机确认出现）。
+4. **不打包 Node 运行时**：删掉 `@capawesome/capacitor-nodejs` 依赖、`src/renderer/public/nodejs`（36MB）、
+   `capacitor.config.json` 的 `plugins.Nodejs`。原因见下节。
+5. `abiFilters 'arm64-v8a', 'armeabi-v7a'`；APK 从平板版的 58MB 降到 **9.2MB**。
+6. `vite.config.ts` 的 `build.target` 从 `chrome110` 降到 `chrome83`。
+7. 弹幕地址顺序反转：先试 PC 局域网 `http://192.168.31.144:9322`，再试本机 `127.0.0.1:9321`。
+   `bootstrap.ts` 的开机预热改成探当前生效地址（原来是硬编码探 9321）。
+
+## 弹幕
+
+弹幕功能保留，**运行时不进盒子**：
+
+- 弹幕客户端整套逻辑（多源合并、去重、来源统计、手动搜弹幕）都在 `src/native/danmaku.ts`，一字未改，只调了地址顺序。
+- 服务跑在家里 PC 上：danmu-api 监听 `127.0.0.1:9321`，PC 上用 `netsh` 把 9322 转到 9321，防火墙放行 9322。
+  本机已验证 `http://192.168.31.144:9322` 返回 200。
+- 设置 → 弹幕服务 留空＝自动（先 PC、后本机）；填了地址就只用填的那个。
+- 电视盒子上开不了弹幕服务的唯一原因是 32 位：`libnode.so` 只有 arm64，平板版那套 58MB 的内置方案在本机电视上根本装不上。
+
+## 构建（每条命令都要重设环境变量，PowerShell 不保留状态）
+
+```powershell
+$env:JAVA_HOME="E:\AI相关\工具\jdk-21"
+$env:ANDROID_HOME="E:\AndroidSDK\sdk"
+$env:ANDROID_NDK_HOME="E:\AndroidSDK\sdk\ndk\27.0.12077973"
+$env:Path="$env:JAVA_HOME\bin;E:\AndroidSDK\sdk\build-tools\35.0.0;E:\AndroidSDK\sdk\platform-tools;" + $env:Path
+
+cd E:\Projects\smx-hall-tv
+npx tsc --noEmit
+npx vite build
+npx cap sync android
+cd android; .\gradlew.bat assembleRelease
+
+cd ..
+zipalign -p -f 4 app-release-unsigned.apk release\aligned.apk
+apksigner sign --ks E:\Projects\_keys\moviesmx-tv.jks --ks-pass pass:smx7749 --key-pass pass:smx7749 --ks-key-alias moviesmx --out release\MovieSMX-TV-v1.0.0.apk release\aligned.apk
+adb connect 192.168.31.209:5555
+adb install -r release\MovieSMX-TV-v1.0.0.apk
+```
+
+APK 产物放在 `release\`。`android/local.properties` 已写 `sdk.dir=E\:\\AndroidSDK\\sdk`（走 junction，避开中文路径的 NDK 报错）。
+
+## 已知问题 / 下一步
+
+**待做（按文档第 3 节的六项，顺序不要变）**
+
+1. 遥控器焦点系统（`FocusNav` + `dispatchKeyEvent` + 返回键不退出）——最大工作量，先做。
+2. 布局改 10-foot UI：1920×1080 基准、overscan 5%、固定行海报墙、字号 1.4–1.6 倍、去掉 `backdrop-filter`。
+3. 播放页按键映射（左右快退快进、OK 暂停、返回退出、`FLAG_KEEP_SCREEN_ON` 已有）。
+4. 搜索：拼音首字母或手机扫码推送关键词。
+
+**已实测确认的问题（要先解决，否则电视上等于没封面）**
+
+- 首页海报全空：封面图床 `ok.zuidapic.com` 在电视上 **TLS 连不通**（ping 通、443 握手挂住；
+  WebView fetch 超时、原生 OkHttp 报 `failed to connect ... after 8000ms`），PC 上同样是这个域名却返回 200 —— 本机 PC 的流量走 Clash（7890/TUN），电视没有代理。
+- 可选解法：①PC 上加一个图片代理（和 danmu-api 同一台机器，App 里把封面 URL 改写到 `http://192.168.31.144:PORT/?u=`）；
+  ②电视/路由器上装代理；③继续扩内置封面池（`public/ipcovers`，已有 4MB）。
+- `imgCache.ts` 的原生取图是「直连失败一次才切」，图片卡在 pending 时既不出图也不报错，所以不会自愈；
+  电视版建议改成「2.5 秒不出图就走原生通道」。
+
+**待确认**
+
+- `version.ts` / 发版：GitHub 仓库要建独立 `MovieSMX-TV`，`src/native/update.ts` 里的 REPO 常量要改。
+
+## 发版口径
+
+- 三处版本号一致，`versionCode` 每次 +1。
+- 独立仓库 `MovieSMX-TV`，Release 标题写版本 + 一句话变化，正文写本版改动，附 APK。
+- App 启动自动查新版本（`src/native/update.ts`），改 REPO 常量即可复用。
