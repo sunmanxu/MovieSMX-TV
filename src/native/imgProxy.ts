@@ -1,52 +1,33 @@
-import { danmakuBase } from './danmaku'
-
 /**
- * 封面中转（TV 版专用）。
+ * 封面中转（TV 版专用，可选，默认关）。
  *
- * 电视盒子上直连采集站图床会卡死（本机电视实测：ping 通、443 握手挂住，WebView 和原生
- * OkHttp 都超时），而家里 PC 能取到。所以 PC 上跑 `tools/imgproxy/proxy.py`（默认 9323），
- * 渲染层把封面地址换成 http://<PC>:9323/?u=<原图>。
+ * 电视版的目标是「自己就能跑」：封面直连，取不到就本地画一张，不指望任何外部机器。
+ * 所以这里默认不指向任何地址——以前的版本默认推家里 PC 的 9323，PC 一关机，
+ * 每张封面都先往一个连不通的地址上撞一轮，白等好几秒。现在默认空＝直连。
  *
- * 没配置时按弹幕服务的地址推断同一台 PC，零配置；填空串＝关闭中转（走直连）。
+ * 只有用户在设置里手动填了地址（比如家里有台常开的机器跑 tools/imgproxy/proxy.py），
+ * 才会把 `<base>?u=<原图>` 顶上。
  */
 const KEY = 'smx.img.proxy'
-const FALLBACK = 'http://192.168.31.144:9323'
-const PORT = 9323
 
-function fromDanmaku(): string {
-  try {
-    const u = new URL(danmakuBase())
-    const host = u.hostname
-    // 127.0.0.1 / localhost 指的是电视自己，不是 PC，别拿来当中转地址
-    if (host && !/^(127\.|localhost$|::1$)/i.test(host)) return `http://${host}:${PORT}`
-  } catch {
-    /* 地址不合法就用兜底 */
-  }
-  return FALLBACK
-}
-
-/** 当前生效的中转地址；空串表示不走中转 */
+/** 当前生效的中转地址；空串表示不走中转（默认） */
 export function imgProxyBase(): string {
   try {
-    const v = localStorage.getItem(KEY)
-    if (v !== null) return v.trim().replace(/\/+$/, '')
+    return (localStorage.getItem(KEY) ?? '').trim().replace(/\/+$/, '')
   } catch {
-    /* localStorage 不可用按默认 */
+    return ''
   }
-  return fromDanmaku()
 }
 
 export function setImgProxyBase(v: string): void {
   try {
-    const clean = v.trim().replace(/\/+$/, '')
-    if (clean) localStorage.setItem(KEY, clean)
-    else localStorage.setItem(KEY, '')
+    localStorage.setItem(KEY, v.trim().replace(/\/+$/, ''))
   } catch {
     /* 存不进去就这次生效 */
   }
 }
 
-/** 把原图地址换成中转地址；不该转的返回空串，调用方自己回落直连 */
+/** 把原图地址换成中转地址；不该转的返回空串，调用方自己直连 */
 export function viaImgProxy(url: string): string {
   if (!/^https?:\/\//i.test(url)) return ''
   const base = imgProxyBase()

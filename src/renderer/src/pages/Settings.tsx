@@ -1,5 +1,7 @@
 import { useState } from 'react'
 import { Icon } from '@/components/Icon'
+import { clearHostBlocks } from '@native/imgCache'
+import { imgProxyBase, setImgProxyBase } from '@native/imgProxy'
 import {
   addSub,
   loadSubs,
@@ -26,9 +28,19 @@ export function Settings(): JSX.Element {
   /** 弹幕服务地址（平板连 PC 的 9322），改完点保存才生效 */
   const [dmBase, setDmBase] = useState(() => window.api.danmakuBase())
   const [dmProbe, setDmProbe] = useState('')
+  /** 封面中转（可选）：家里 PC 跑着 tools/imgproxy/proxy.py 才填，不填就画本地海报 */
+  const [imgBase, setImgBase] = useState(() => imgProxyBase())
+  const [imgNote, setImgNote] = useState('')
 
   const siteCount = subs.reduce((n, s) => n + s.sites.length, 0)
   const liveCount = subs.reduce((n, s) => n + s.live.length, 0)
+
+  function saveImgBase(): void {
+    setImgProxyBase(imgBase)
+    setImgBase(imgProxyBase())
+    clearHostBlocks()
+    setImgNote('已保存，回首页重新加载封面')
+  }
 
   function saveDmBase(): void {
     window.api.danmakuSetBase(dmBase)
@@ -51,7 +63,7 @@ export function Settings(): JSX.Element {
       const res = await fetch(`${base}/api/v2/search/anime?keyword=test`, { signal: ctl.signal })
       setDmProbe(res.ok ? '连接正常' : `有响应但报错：HTTP ${res.status}`)
     } catch {
-      setDmProbe('连不上：内置服务可能还在启动，稍等再试；填了 PC 地址的话检查是否同 Wi-Fi')
+      setDmProbe('连不上：地址写对了没、那台机器开着没；电视要和它在同一网络，或者是个公网可达的地址')
     } finally {
       window.clearTimeout(timer)
     }
@@ -324,16 +336,55 @@ export function Settings(): JSX.Element {
 
       <section className="section">
         <div className="section-head">
-          <h3 className="section-title">弹幕服务</h3>
-          <span className="section-more muted">默认用 App 内置的弹幕服务，不用开 PC</span>
+          <h3 className="section-title">封面</h3>
+          <span className="section-more muted">不配也能用：取不到的封面由 App 自己画</span>
         </div>
         <div className="panel">
           <div className="form-row">
             <label className="field grow">
-              <span className="field-label">服务地址（留空＝自动）</span>
+              <span className="field-label">封面中转地址（可选）</span>
+              <input
+                value={imgBase}
+                placeholder="留空＝直连图床，取不到就画本地海报"
+                onChange={(e) => setImgBase(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') saveImgBase()
+                }}
+              />
+            </label>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => {
+                clearHostBlocks()
+                setImgNote('已清空，返回首页重新加载封面')
+              }}
+            >
+              重试取封面
+            </button>
+            <button type="button" className="btn btn-primary" onClick={saveImgBase}>
+              保存
+            </button>
+          </div>
+          <div className="muted" style={{ marginTop: 8 }}>
+            {imgNote ||
+              '电视这条网络上有图床被按域名掐断（连接直接被重置），App 里做中转绕不过去。家里 PC 开着并跑了封面中转时，填它的地址能看真封面；不填就按片名画风格海报。'}
+          </div>
+        </div>
+      </section>
+
+      <section className="section">
+        <div className="section-head">
+          <h3 className="section-title">弹幕服务</h3>
+          <span className="section-more muted">填一个地址就有弹幕；不填也不影响看片</span>
+        </div>
+        <div className="panel">
+          <div className="form-row">
+            <label className="field grow">
+              <span className="field-label">服务地址（留空＝自动找）</span>
               <input
                 value={dmBase}
-                placeholder="自动：先试内置，再试 PC 局域网"
+                placeholder="例：http://192.168.31.92:9322"
                 onChange={(e) => setDmBase(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') saveDmBase()
@@ -348,7 +399,7 @@ export function Settings(): JSX.Element {
             </button>
           </div>
           <div className="muted" style={{ marginTop: 8 }}>
-            {dmProbe || '留空就走内置服务：出门、离开家里 Wi-Fi 也能有弹幕。想强制用 PC 就在这儿填 PC 地址。'}
+            {dmProbe || '弹幕是从别处聚合来的，得出一个服务地址（家里机器或公网地址都行）。留空时电视会自己去试家里 PC 和 NAS。'}
           </div>
         </div>
       </section>

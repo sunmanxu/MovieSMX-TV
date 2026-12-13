@@ -743,17 +743,33 @@ a.section-more:hover {
   opacity: 1;
 }
 
+/* 取不到封面时本地画的那张「占位海报」：
+   按片名取一个固定色相（同一部片每次都是同一个颜色），配大字首字，
+   整屏都是占位时也不至于一片死灰。 */
 .poster-ph {
   position: absolute;
   inset: 0;
   display: grid;
   place-items: center;
-  font-size: 38px;
+  font-size: 40px;
   font-weight: 800;
   letter-spacing: 1px;
-  color: rgba(255, 255, 255, 0.24);
-  text-shadow: 0 2px 18px rgba(0, 0, 0, 0.55);
+  color: rgba(255, 255, 255, 0.5);
+  text-shadow: 0 2px 20px rgba(0, 0, 0, 0.6);
+  background:
+    radial-gradient(125% 95% at 22% 0%, hsl(var(--ph-h, 218) 60% 42% / 0.5), transparent 62%),
+    radial-gradient(90% 70% at 92% 100%, hsl(var(--ph-h, 218) 55% 34% / 0.32), transparent 66%),
+    linear-gradient(158deg, hsl(var(--ph-h, 218) 28% 19%), #0e1115 82%);
 }
+
+.poster-ph::after {
+  content: '';
+  position: absolute;
+  inset: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 5px;
+}
+
 
 .vod-card {
   width: 152px;

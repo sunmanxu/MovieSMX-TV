@@ -1,11 +1,12 @@
 /**
- * 所有远程封面在桌面版都绕一层 smximg:// —— 主进程把图落到 data\covers，
+ * 所有远程封面在桌面版绕一层 smximg://——主进程把图落到 data\covers，
  * 命中就直接读本地文件，重启后封面秒出。
  *
- * 安卓端没有这个协议：电视版直连图床会被卡死，所以封面走家里 PC 的封面中转
- * （`src/native/imgProxy.ts`，PC 上跑 tools/imgproxy/proxy.py）；中转不可用时
- * Poster 的下一级回落到直连原图。平板 / 手机端没配中转，行为不变。
+ * 电视版（安卓）：封面直连图床，没有中转也能自己跑；只有用户手动填了中转才走中转。
+ * 另外某些图床在电视这条宽带上被按域名掐断（RST，WebView 和原生通道一样不通），
+ * 这种 host 判死之后直接返回空串，让 Poster 立刻画本地方块海报，不干等超时。
  */
+import { hostBlocked } from '@native/imgCache'
 import { viaImgProxy } from '@native/imgProxy'
 
 const IS_ANDROID_APP = typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent)
@@ -13,7 +14,10 @@ const IS_ANDROID_APP = typeof navigator !== 'undefined' && /Android/i.test(navig
 export function imgUrl(src?: string, referer?: string): string {
   if (!src) return ''
   if (!/^https?:\/\//i.test(src)) return src
-  if (IS_ANDROID_APP) return viaImgProxy(src) || src
+  if (IS_ANDROID_APP) {
+    if (hostBlocked(src)) return ''
+    return viaImgProxy(src) || src
+  }
   const r = referer ? `&r=${encodeURIComponent(referer)}` : ''
   return `smximg://get/?u=${encodeURIComponent(src)}${r}`
 }

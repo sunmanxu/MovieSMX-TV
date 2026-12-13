@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import type { CSSProperties } from 'react'
 import { imgUrl } from '@/lib/img'
 import { metaKeyOf } from '@/lib/rating'
 import { altPics } from '@/lib/picFix'
 import { SLIM } from '@/lib/slim'
-import { forgetNativeFail, nativeImage, nativeImgMode, setNativeImgMode } from '@native/imgCache'
+import { forgetNativeFail, hostBlocked, nativeImage, nativeImgMode, noteImgFail, setNativeImgMode } from '@native/imgCache'
 import { touchRating, useStore } from '@/store'
 
 interface Props {
@@ -22,6 +23,13 @@ interface Props {
 }
 
 const isHttp = (u: string): boolean => /^https?:\/\//i.test(u)
+
+/** 片名 → 色相：同一部片每次开机都是同一个颜色，整屏占位才不会一片死灰 */
+function hueOf(s: string): number {
+  let h = 0
+  for (let i = 0; i < s.length; i += 1) h = (h * 31 + s.charCodeAt(i)) % 360
+  return h
+}
 
 /**
  * 海报：图挂了就退化成首字占位，不留一片空白。
@@ -83,10 +91,12 @@ export function Poster({ src, name, year, sub, siteId, vodId, className, noBadge
   }, [near, noBadge, name, year, sub])
 
   // 链路：缓存版原图 → 直连原图 → 别站海报（走缓存）
+  // 已经判死不通的图床不再往链上塞，否则每张图都要等一轮 WebView 超时
   const chain: string[] = []
   if (src) {
-    chain.push(imgUrl(src))
-    if (isHttp(src)) chain.push(src)
+    const direct = imgUrl(src)
+    if (direct) chain.push(direct)
+    if (isHttp(src) && direct !== src && !hostBlocked(src)) chain.push(src)
   }
   for (const a of alts) chain.push(imgUrl(a))
   const finalSrc = chain[idx] ?? ''
@@ -153,15 +163,20 @@ export function Poster({ src, name, year, sub, siteId, vodId, className, noBadge
    */
   const retryLater = (): boolean => {
     const n = retryRef.current
-    if (n >= 2) return false
+    if (n >= 1) return false
     retryRef.current = n + 1
     setLoaded(false)
-    window.setTimeout(
-      () => setRetry((v) => v + 1),
-      n === 0 ? 1400 : 3800
-    )
+    window.setTimeout(() => setRetry((v) => v + 1), 1200)
     return true
   }
+
+  // 图床整条链路都不通（host 已判死）：不再干等，直接去试别站海报，再不行画本地海报
+  const kickEmpty = useRef(false)
+  useEffect(() => {
+    if (!near || !src || chain.length > 0 || kickEmpty.current) return
+    kickEmpty.current = true
+    stepDown()
+  }, [near, src, chain.length, stepDown])
 
   // 地址有时候既不 load 也不 error（图床把请求挂住），光靠 onError 会留一块空白。
   // 给 8 秒再不出图就先原地重试，重试用完才往下退一级。
@@ -213,7 +228,9 @@ export function Poster({ src, name, year, sub, siteId, vodId, className, noBadge
   return (
     <div className={`poster${className ? ` ${className}` : ''}`} ref={box}>
       {/* 占位常驻在最底层：图没到位时它顶着，图淡入后自然盖住 */}
-      <span className="poster-ph">{name.slice(0, 1)}</span>
+      <span className="poster-ph" style={{ ['--ph-h']: `${hueOf(name)}` } as CSSProperties}>
+        {name.slice(0, 1)}
+      </span>
       {show && near ? (
         <img
           key={blobSrc || retry}
@@ -235,6 +252,11 @@ export function Poster({ src, name, year, sub, siteId, vodId, className, noBadge
             // 已切到原生模式：直连失败是预期内的，等原生那边结果，不做原地重试
             if (nativeOn) {
               giveUp()
+              return
+            }
+            // 这个图床短时间内连着挂两次：判定这台电视到不了它，直接画本地海报
+            if (src && isHttp(src) && noteImgFail(src)) {
+              setBroken(true)
               return
             }
             if (!retryLater()) stepDown()
