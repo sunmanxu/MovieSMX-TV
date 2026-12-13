@@ -51,7 +51,8 @@ function candidates(): string[] {
 }
 
 export function danmakuBase(): string {
-  return base || lastGood || LOCAL_BASE
+  // 电视版主路是 PC 的局域网服务，没成功过也先报它（本机 9321 只是兜底）
+  return base || lastGood || LAN_BASE
 }
 
 /** 设置里改地址：留空就是回到「内置优先、PC 兜底」的自动模式 */

@@ -100,3 +100,39 @@ APK 产物放在 `release\`。`android/local.properties` 已写 `sdk.dir=E\:\\An
 - 三处版本号一致，`versionCode` 每次 +1。
 - 独立仓库 `MovieSMX-TV`，Release 标题写版本 + 一句话变化，正文写本版改动，附 APK。
 - App 启动自动查新版本（`src/native/update.ts`），改 REPO 常量即可复用。
+
+## 封面中转（电视版特有，已实机跑通）
+
+电视盒子上直连采集站图床会卡死，PC 能取到，所以在 PC 上跑一个中转：
+
+- 服务：	ools\imgproxy\proxy.py（Python 3.12，监听 **0.0.0.0:9323**，磁盘缓存 	ools\imgproxy\cache\，7 天）
+  接口 GET /?u=<urlencode 原图>、GET /health
+- 回源：先直连、失败再走本机 Clash（SMX_IMG_PROXY，默认 http://127.0.0.1:7890）。
+  实测 Python 直连会被图床 WAF 重置，必须走代理那一跳。
+- 开机自启：%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\MovieSMX-封面中转.vbs
+- 防火墙：已放行 TCP 9323（规则名「MovieSMX 封面中转（局域网 9323）」）
+- 客户端：src/native/imgProxy.ts —— 没配置时按弹幕地址推断同一台 PC（:9322 → :9323），
+  地址是 127.0.0.1 时不当中转（那是电视自己）；localStorage['smx.img.proxy'] 设成空串＝关掉。imgUrl() 在安卓端返回中转地址，Poster 的下一级仍是直连原图，自动回落。
+
+## WebView 83 兼容垫片（踩过才知道）
+
+- **spect-ratio 是 Chrome 88+**，老 WebView 不支持 → 海报容器高度塌成 0，全屏「有片名没图」。
+  已加 @supports not (aspect-ratio: 2/3) 垫片（pp.css 末尾），用 padding-top: 150% 撑 2:3、56.25% 撑 16:9。
+- **Element.replaceChildren 是 Chrome 86+**，Artplayer 用它重建控制条，缺了播放页直接报
+  .replaceChildren is not a function 白屏。已加 src/renderer/src/polyfills.ts（replaceChildren /
+  replaceAll / at / Object.hasOwn / structuredClone），在 main.tsx 第一行加载。
+- **WebView 的 CSS 视口是 960×540（dpr 2）**，不是 1920×1080。做 10-foot 布局按 960×540 dp 设计，
+  设备像素坐标 = CSS 坐标 ×2（db input tap 用的是设备像素，别按 CSS 坐标点）。
+
+## 实机验证过的链路（2026-12-13）
+
+- 安装、冷启动、首页 140 部出数据、封面出图（走中转）
+- 详情页、选线路、金鹰资源 线路播放成功（1920 宽、可暂停续播）
+- 弹幕服务可达（PC 的 danmu-api 正常应答，冷门片会回「弹幕库里没有这部」）
+- 电视桌面 banner 卡片显示正常
+
+## 遗留
+
+- 部分片源线路在电视上连不上（15.zuidazym3u8.c... 这类 CDN 与图床同病），播放页的「换线路」可用；
+  若要彻底解决，得让电视的流量整体走 PC（Wi-Fi 代理）或盒子上装代理客户端。
+- 播放页出现过「视频已在播 + 仍挂着加载失败提示」的重叠，切线路后状态没清干净，下一轮修。

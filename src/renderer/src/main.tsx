@@ -1,3 +1,5 @@
+// 垫片必须在所有组件之前加载：老 WebView 缺 replaceChildren 会直接让播放页崩
+import './polyfills'
 import ReactDOM from 'react-dom/client'
 import { App } from './App'
 import './styles/app.css'

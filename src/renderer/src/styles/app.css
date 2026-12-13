@@ -4134,3 +4134,26 @@ a.section-more:hover {
     transform: translateY(4px);
   }
 }
+
+/* ------------------------------------------------- WebView 老内核兼容垫片
+ * aspect-ratio 是 Chrome 88 才有的属性。电视盒子上的 WebView 往往更老
+ * （本机电视实测 WebView 83），不支持时容器高度会塌成 0，表现就是
+ * 「有片名、没海报」。这里只在引擎不支持时生效，用 padding-top 百分比
+ * 把 2:3 / 16:9 撑出来；图片和占位都是 absolute inset:0，不受影响。
+ */
+@supports not (aspect-ratio: 2 / 3) {
+  .poster,
+  .continue-poster,
+  .sk-poster,
+  .cw-poster,
+  .db-poster {
+    aspect-ratio: auto;
+    height: 0;
+    padding-top: 150%;
+  }
+  .live-stage {
+    aspect-ratio: auto;
+    height: 0;
+    padding-top: 56.25%;
+  }
+}
