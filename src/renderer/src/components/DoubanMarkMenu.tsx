@@ -343,11 +343,6 @@ export function DoubanMarkProvider({ children }: { children: ReactNode }): JSX.E
                   e.stopPropagation()
                   if (Date.now() - menu.at > 240) setMenu(null)
                 }}
-                onClick={(e) => {
-                  e.preventDefault()
-                  e.stopPropagation()
-                  if (Date.now() - menu.at > 240) setMenu(null)
-                }}
               />
               <div
                 className="ctx-menu dcm-menu"

@@ -9,9 +9,21 @@ import { primeRatings, useStore } from '@/store'
 import { metaKeyOf } from '@/lib/rating'
 import { prefetchCovers } from '@/lib/img'
 import { inSystemGestureZone } from '@/lib/gestures'
+import marvelLogo from '@/assets/marvel-logo.svg'
+import dcLogo from '@/assets/dc-logo.svg'
 import { IpCategory } from './IpCategory'
 
 type TabKey = CatKey | 'picks'
+
+function IpLogo({ kind }: { kind: 'marvel' | 'dc' }): JSX.Element {
+  return kind === 'marvel' ? (
+    <img className="chip-ip-mark" src={marvelLogo} alt="" />
+  ) : (
+    <span className="chip-ip-dc">
+      <img src={dcLogo} alt="" />
+    </span>
+  )
+}
 
 const CHIPS: { key: TabKey; label: string }[] = [
   { key: 'picks', label: '精选好片' },
@@ -485,7 +497,7 @@ export function Categories(): JSX.Element {
     const t = e.target as Element | null
     if (
       t?.closest(
-        '#catbar-host, .cat-bar, .chip-row, .today-hero, .today-dock, .today-resume, .today-minis, .home-showcase, .disc-sheet-mask, .sidebar, .topbar, .seg, .switch, input, textarea, select'
+        '#catbar-host, .cat-bar, .chip-row, .today-hero, .today-dock, .today-resume, .today-minis, .home-showcase, .disc-sheet-mask, .sidebar, .topbar, .seg, .switch, input, textarea, select, .ip-bar, .ipc-tools, .ipc-unis, .ipc-actions, .ipc-track, .ipc-track-inner, .ipc-card'
       )
     )
       return
@@ -608,21 +620,44 @@ export function Categories(): JSX.Element {
         <div className="cat-full-chips" role="presentation">
           {visibleChips
             .filter((c) => c.key !== 'picks')
-            .map((c) => (
-              <button
-                key={c.key}
-                type="button"
-                role="tab"
-                aria-selected={cat === c.key}
-                className={`chip${cat === c.key ? ' active' : ''}`}
-                onClick={() => {
-                  setCatMenuOpen(false)
-                  if (c.key !== cat) setCat(c.key)
-                }}
-              >
-                {c.label}
-              </button>
-            ))}
+            .map((c) => {
+              const active = cat === c.key
+              if (c.key === 'marvel' || c.key === 'dc') {
+                const title = c.key === 'marvel' ? '漫威宇宙' : 'DC宇宙'
+                return (
+                  <button
+                    key={c.key}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    title={title}
+                    aria-label={title}
+                    className={`chip-ip is-${c.key}${active ? ' active' : ''}`}
+                    onClick={() => {
+                      setCatMenuOpen(false)
+                      if (c.key !== cat) setCat(c.key)
+                    }}
+                  >
+                    <IpLogo kind={c.key} />
+                  </button>
+                )
+              }
+              return (
+                <button
+                  key={c.key}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  className={`chip${active ? ' active' : ''}`}
+                  onClick={() => {
+                    setCatMenuOpen(false)
+                    if (c.key !== cat) setCat(c.key)
+                  }}
+                >
+                  {c.label}
+                </button>
+              )
+            })}
         </div>
         {cat === 'picks' ? (
           <span className="chip-extra" role="group" aria-label="精选好片操作">
@@ -644,21 +679,44 @@ export function Categories(): JSX.Element {
         <div className="cat-drop-menu" role="listbox" aria-label="选择分类" ref={menuPanelRef}>
           {visibleChips
             .filter((c) => c.key !== 'picks')
-            .map((c) => (
-              <button
-                key={c.key}
-                type="button"
-                role="option"
-                aria-selected={cat === c.key}
-                className={`cat-drop-item${cat === c.key ? ' active' : ''}`}
-                onClick={() => {
-                  setCatMenuOpen(false)
-                  if (c.key !== cat) setCat(c.key)
-                }}
-              >
-                <span>{c.label}</span>
-              </button>
-            ))}
+            .map((c) => {
+              const active = cat === c.key
+              if (c.key === 'marvel' || c.key === 'dc') {
+                const title = c.key === 'marvel' ? '漫威宇宙' : 'DC宇宙'
+                return (
+                  <button
+                    key={c.key}
+                    type="button"
+                    role="option"
+                    aria-selected={active}
+                    aria-label={title}
+                    title={title}
+                    className={`cat-drop-item cat-drop-ip is-${c.key}${active ? ' active' : ''}`}
+                    onClick={() => {
+                      setCatMenuOpen(false)
+                      if (c.key !== cat) setCat(c.key)
+                    }}
+                  >
+                    <IpLogo kind={c.key} />
+                  </button>
+                )
+              }
+              return (
+                <button
+                  key={c.key}
+                  type="button"
+                  role="option"
+                  aria-selected={active}
+                  className={`cat-drop-item${active ? ' active' : ''}`}
+                  onClick={() => {
+                    setCatMenuOpen(false)
+                    if (c.key !== cat) setCat(c.key)
+                  }}
+                >
+                  <span>{c.label}</span>
+                </button>
+              )
+            })}
         </div>
       ) : null}
       <div className={`cat-tools${isIp(cat) || cat === 'picks' || !showSort ? ' is-empty' : ''}`}>

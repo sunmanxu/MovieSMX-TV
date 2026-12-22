@@ -4262,27 +4262,17 @@ html[data-layout='tablet'] .catbar-host {
 
 /* 滚动内容顶部渐隐：卡片滑到分类栏底边时完全消失 */
 .app-content:has(.page-cat) {
-  /* 上半段按分类栏实际高度做比例渐隐，下半段用实色蒙版保底不透明 */
+  /* 分类栏覆盖范围内内容完全隐藏，过分类条下沿才露出，避免文字从按钮缝隙/分类条下沿漏出 */
   -webkit-mask-image: linear-gradient(
       180deg,
       rgba(0, 0, 0, 0) 0%,
-      rgba(0, 0, 0, 0.06) 16%,
-      rgba(0, 0, 0, 0.22) 31%,
-      rgba(0, 0, 0, 0.5) 50%,
-      rgba(0, 0, 0, 0.78) 69%,
-      rgba(0, 0, 0, 0.94) 85%,
-      #000 100%
+      rgba(0, 0, 0, 0) 100%
     ),
     linear-gradient(#000, #000);
   mask-image: linear-gradient(
       180deg,
       rgba(0, 0, 0, 0) 0%,
-      rgba(0, 0, 0, 0.06) 16%,
-      rgba(0, 0, 0, 0.22) 31%,
-      rgba(0, 0, 0, 0.5) 50%,
-      rgba(0, 0, 0, 0.78) 69%,
-      rgba(0, 0, 0, 0.94) 85%,
-      #000 100%
+      rgba(0, 0, 0, 0) 100%
     ),
     linear-gradient(#000, #000);
   -webkit-mask-size: 100% var(--cat-bar-h, 52px), 100% calc(100% - var(--cat-bar-h, 52px));
@@ -6557,4 +6547,794 @@ html.ultra-lite .today-dock .today-resume-card {
 
 .page-ultra-lite .ultra-recs {
   margin-top: 12px;
+}
+
+/* ==========================================================================
+ * 漫威 / DC 编年史（从 PC v1.3.0 同步到安卓融合端，触屏交互重做）
+ * ========================================================================== */
+
+.ip-wrap.is-marvel {
+  --ip-accent: #e23636;
+  --ip-accent-2: #f0a43c;
+  --ip-accent-dim: rgba(226, 54, 54, 0.14);
+  --ip-accent-line: rgba(226, 54, 54, 0.5);
+}
+
+.ip-wrap.is-dc {
+  --ip-accent: #3b82f6;
+  --ip-accent-2: #f2c14e;
+  --ip-accent-dim: rgba(59, 130, 246, 0.14);
+  --ip-accent-line: rgba(242, 193, 78, 0.5);
+}
+
+.page-cat.is-ip .ip-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 4px 0 8px;
+  background: rgba(8, 10, 14, 0.96) !important;
+  -webkit-backdrop-filter: blur(18px) saturate(1.15);
+  backdrop-filter: blur(18px) saturate(1.15);
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.05) !important;
+}
+
+.theme-pure-black .page-cat.is-ip .ip-bar {
+  background: #000 !important;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+.ip-topline {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 30px;
+}
+
+.ip-brand {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.ip-brand-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, var(--ip-accent), var(--ip-accent-2));
+  box-shadow: 0 0 10px var(--ip-accent);
+}
+
+.ip-brand-name {
+  font-size: 13.5px;
+  font-weight: 800;
+  letter-spacing: 0.3px;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.ip-brand-sub {
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.045);
+  color: var(--text-3, #8d96a3);
+  font-size: 10px;
+  line-height: 1.45;
+  white-space: nowrap;
+}
+
+.ip-top-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-left: auto;
+  flex: none;
+}
+
+.ip-top-actions .ip-rescan {
+  margin-left: 0;
+  width: 28px;
+  height: 28px;
+  flex: 0 0 28px;
+}
+
+.ip-scan-progress {
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+
+.ip-viewseg {
+  flex: none;
+}
+
+.ip-viewseg button {
+  height: 28px;
+  padding: 0 9px;
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+/* ---- 编年史筛选行：宇宙横滑 + 类型 / 排序 ---- */
+
+.ipc-tools {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+}
+
+.ipc-unis {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 1px 2px 3px;
+  margin: 0 -2px;
+  touch-action: pan-x pan-y;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+
+.ipc-unis::-webkit-scrollbar {
+  display: none;
+}
+
+.ipc-uni {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 27px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-3, #8d96a3);
+  font-size: 11.5px;
+  line-height: 1;
+  white-space: nowrap;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.ipc-uni i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.ipc-uni span {
+  font-size: 10px;
+  color: var(--text-4);
+  font-variant-numeric: tabular-nums;
+}
+
+.ipc-uni.on {
+  color: #fff;
+  border-color: var(--ip-accent-line);
+  background: var(--ip-accent-dim);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.05);
+}
+
+.ipc-uni.on span {
+  color: var(--text-2);
+}
+
+.ipc-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ipc-kindseg {
+  flex: none;
+}
+
+.ipc-kindseg button {
+  height: 28px;
+  padding: 0 8px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.ipc-sort-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--text-4);
+  white-space: nowrap;
+}
+
+.ipc-sort-wrap > span {
+  flex: none;
+}
+
+.ipc-sort {
+  height: 28px;
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 190px;
+  padding: 0 6px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: #14171c;
+  color: var(--text);
+  font-size: 11.5px;
+  outline: none;
+}
+
+.ipc-count {
+  flex: none;
+  margin-left: auto;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+/* ---- 编年史泳道 ---- */
+
+.ipc-body {
+  display: flex;
+  flex-direction: column;
+  padding-bottom: 22px;
+}
+
+.ipc-loading {
+  margin-top: 2px;
+}
+
+.ipc-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 2px 8px;
+}
+
+.ipc-summary-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.ipc-summary-text strong {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.2px;
+  color: var(--text-2);
+}
+
+.ipc-summary-text span {
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--text-4);
+}
+
+.ipc-legend {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+  padding-right: 2px;
+  font-size: 10.5px;
+  color: var(--text-4);
+}
+
+.ipc-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.ipc-legend i {
+  display: block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+
+.ipc-legend i.m {
+  background: #60a5fa;
+}
+
+.ipc-legend i.t {
+  background: #a78bfa;
+}
+
+.ipc-lane {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 12px 0;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  min-width: 0;
+}
+
+.ipc-lane:first-child {
+  border-top: 0;
+  padding-top: 2px;
+}
+
+.ipc-lane-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ipc-lane-dot {
+  flex: none;
+  width: 3px;
+  height: 22px;
+  border-radius: 3px;
+  background: var(--lane);
+  box-shadow: 0 0 10px var(--lane);
+}
+
+.ipc-lane-title {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 3px 8px;
+  min-width: 0;
+}
+
+.ipc-lane-name {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.25;
+  font-weight: 700;
+  letter-spacing: 0.2px;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.ipc-lane-sub {
+  font-size: 10.5px;
+  color: var(--text-4);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.ipc-lane-desc {
+  flex-basis: 100%;
+  font-size: 10px;
+  line-height: 1.35;
+  color: var(--text-4);
+  opacity: 0.78;
+}
+
+.ipc-track {
+  width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  touch-action: pan-x pan-y;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  padding: 3px 2px 7px;
+}
+
+.ipc-track::-webkit-scrollbar {
+  display: none;
+}
+
+.ipc-track-inner {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: max-content;
+  min-width: max-content;
+  padding: 4px 12px 4px 2px;
+}
+
+.ipc-track-inner::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  border-top: 1px dashed rgba(255, 255, 255, 0.14);
+  z-index: 0;
+}
+
+/* ---- 编年史横向节点卡：左侧泳道色条 + 小封面 + 片名 + 类型 / 完整日期 ---- */
+
+.ipc-card {
+  position: relative;
+  z-index: 1;
+  flex: 0 0 180px;
+  width: 180px;
+  height: 70px;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 9px 7px 0;
+  border-radius: 11px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(13, 16, 22, 0.92);
+  color: inherit;
+  text-decoration: none;
+  overflow: hidden;
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: pan-x pan-y;
+  transition: transform 0.16s ease, border-color 0.16s ease, background 0.16s ease;
+}
+
+.ipc-card:active {
+  transform: scale(0.985);
+  border-color: var(--lane, #3b82f6);
+  background: rgba(18, 21, 28, 0.98);
+}
+
+.ipc-strip {
+  flex: none;
+  align-self: stretch;
+  width: 4px;
+  margin: -7px 0;
+  border-radius: 0 3px 3px 0;
+  background: var(--lane);
+  box-shadow: 0 0 8px var(--lane);
+}
+
+.ipc-thumb {
+  flex: none;
+  width: 38px;
+  height: 54px;
+  border-radius: 6px;
+  overflow: hidden;
+  background: #151821;
+}
+
+.ipc-thumb .poster {
+  width: 38px;
+  height: 54px;
+  aspect-ratio: auto;
+  border: 0;
+  border-radius: 6px;
+  background: linear-gradient(160deg, #1b1e25, #101216);
+  transform: none;
+  box-shadow: none;
+}
+
+.ipc-card.is-tv .ipc-thumb {
+  box-shadow: 0 0 0 1.5px rgba(167, 139, 250, 0.62);
+}
+
+.ipc-thumb .poster-ph {
+  font-size: 16px;
+}
+
+.ipc-main {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+}
+
+.ipc-card .ipc-card-name {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 12.5px;
+  line-height: 1.2;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.ipc-meta {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  flex-wrap: nowrap;
+}
+
+.ipc-card .ipc-kind {
+  position: static;
+  flex: none;
+  padding: 1px 4px;
+  border-radius: 3px;
+  font-size: 9px;
+  line-height: 1.35;
+  font-weight: 700;
+  letter-spacing: 0.2px;
+  color: #f2c14e;
+  background: rgba(242, 193, 78, 0.12);
+  border: 1px solid rgba(242, 193, 78, 0.38);
+}
+
+.ipc-card .ipc-kind.tv {
+  color: #ddd1ff;
+  background: rgba(124, 58, 237, 0.2);
+  border-color: rgba(167, 139, 250, 0.55);
+}
+
+.ipc-card .ipc-year {
+  position: static;
+  flex: none;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font-size: 10px;
+  line-height: 1.2;
+  font-weight: 600;
+  color: var(--text-3, #8d96a3);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.ipc-new {
+  position: absolute;
+  top: 0;
+  right: 7px;
+  padding: 1px 4px 2px;
+  border-radius: 0 0 4px 4px;
+  font-size: 8px;
+  line-height: 1.2;
+  font-weight: 800;
+  letter-spacing: 0.4px;
+  color: #fff;
+  background: linear-gradient(90deg, #ff6b3d, #e23636);
+  box-shadow: 0 2px 8px rgba(226, 54, 54, 0.35);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .ipc-card:hover {
+    transform: translateY(-2px);
+    border-color: var(--lane, #3b82f6);
+  }
+}
+
+/* ---- 分类栏纯 Logo 按钮：漫威红 / DC 蓝金 ---- */
+
+.chip-ip {
+  flex: none;
+  width: 54px;
+  height: 34px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 10px;
+  border: 1px solid #8f2a30;
+  background: linear-gradient(135deg, #231013, #111317);
+  box-shadow: 0 3px 12px rgba(0, 0, 0, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  cursor: pointer;
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+  transition: background 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease, transform 0.16s ease;
+}
+
+.chip-ip:active {
+  transform: scale(0.96);
+}
+
+.chip-ip.active {
+  background: linear-gradient(135deg, #8f141a, #3a080b 68%, #1a0506);
+  border-color: #ff7373;
+  box-shadow: 0 0 0 1px rgba(255, 90, 90, 0.16), 0 0 18px rgba(226, 54, 54, 0.55),
+    inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+
+.chip-ip-mark {
+  display: block;
+  width: 42px;
+  height: auto;
+  pointer-events: none;
+}
+
+.chip-ip.is-dc {
+  border-color: #365f9f;
+  background: linear-gradient(135deg, #0b2140, #10151e);
+}
+
+.chip-ip.is-dc.active {
+  background: linear-gradient(135deg, #15488f, #0a2146 68%, #071b39);
+  border-color: #f2c14e;
+  box-shadow: 0 0 0 1px rgba(242, 193, 78, 0.16), 0 0 18px rgba(47, 125, 246, 0.5),
+    inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+
+.chip-ip-dc {
+  width: 25px;
+  height: 25px;
+  border-radius: 50%;
+  background: #fff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px;
+  box-sizing: border-box;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.3);
+  pointer-events: none;
+}
+
+.chip-ip-dc img {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+/* 分类下拉里的漫威 / DC：同样只显示 Logo，不显示文字 */
+.cat-drop-item.cat-drop-ip {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 1px solid #8f2a30;
+  background: linear-gradient(135deg, #231013, #111317);
+  overflow: hidden;
+}
+
+.cat-drop-item.cat-drop-ip.is-dc {
+  border-color: #365f9f;
+  background: linear-gradient(135deg, #0b2140, #10151e);
+}
+
+.cat-drop-item.cat-drop-ip.active {
+  background: linear-gradient(135deg, #8f141a, #3a080b 68%, #1a0506);
+  border-color: #ff7373;
+  box-shadow: 0 0 16px rgba(226, 54, 54, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+
+.cat-drop-item.cat-drop-ip.is-dc.active {
+  background: linear-gradient(135deg, #15488f, #0a2146 68%, #071b39);
+  border-color: #f2c14e;
+  box-shadow: 0 0 16px rgba(47, 125, 246, 0.46), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+
+.cat-drop-item.cat-drop-ip.active::after {
+  content: none !important;
+  display: none !important;
+}
+
+.cat-drop-item.cat-drop-ip .chip-ip-mark {
+  width: 42px;
+}
+
+html[data-layout='phone'] .cat-chip-row .cat-full-chips .chip-ip {
+  width: 48px;
+  height: 28px;
+  border-radius: 8px;
+}
+
+html[data-layout='phone'] .cat-chip-row .cat-full-chips .chip-ip-mark {
+  width: 36px;
+}
+
+html[data-layout='phone'] .cat-chip-row .cat-full-chips .chip-ip-dc {
+  width: 21px;
+  height: 21px;
+  padding: 1.5px;
+}
+
+html[data-layout='phone'] .cat-drop-item.cat-drop-ip {
+  height: 38px;
+  border-radius: 10px;
+  border: 1px solid #8f2a30;
+  background: linear-gradient(135deg, #231013, #111317);
+}
+
+html[data-layout='phone'] .cat-drop-item.cat-drop-ip.is-dc {
+  border-color: #365f9f;
+  background: linear-gradient(135deg, #0b2140, #10151e);
+}
+
+html[data-layout='phone'] .cat-drop-item.cat-drop-ip.active {
+  background: linear-gradient(135deg, #8f141a, #3a080b 68%, #1a0506);
+  border-color: #ff7373;
+  box-shadow: 0 0 16px rgba(226, 54, 54, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+
+html[data-layout='phone'] .cat-drop-item.cat-drop-ip.is-dc.active {
+  background: linear-gradient(135deg, #15488f, #0a2146 68%, #071b39);
+  border-color: #f2c14e;
+  box-shadow: 0 0 16px rgba(47, 125, 246, 0.46), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+
+html[data-layout='tablet'] .cat-drop-item.cat-drop-ip {
+  height: 36px;
+}
+
+/* ---- 宽屏 / 平板横屏 / 手机横屏：泳道左标签 + 右横滑 ---- */
+
+@media (min-width: 760px) {
+  .ipc-tools {
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .ipc-unis {
+    flex: 1 1 auto;
+    min-width: 0;
+    margin: 0;
+    padding: 1px 0 2px;
+    -webkit-mask-image: linear-gradient(90deg, #000 0, #000 calc(100% - 20px), transparent 100%);
+    mask-image: linear-gradient(90deg, #000 0, #000 calc(100% - 20px), transparent 100%);
+  }
+
+  .ipc-actions {
+    flex: 0 1 auto;
+    margin-left: auto;
+  }
+
+  .ipc-summary {
+    padding: 8px 2px 10px;
+  }
+
+  .ipc-lane {
+    display: grid;
+    grid-template-columns: 148px minmax(0, 1fr);
+    align-items: center;
+    gap: 12px;
+    padding: 12px 0;
+  }
+
+  .ipc-lane:first-child {
+    padding-top: 2px;
+  }
+
+  .ipc-lane-head {
+    align-items: center;
+  }
+
+  .ipc-lane-dot {
+    width: 4px;
+    height: 34px;
+  }
+
+  .ipc-lane-title {
+    flex-direction: column;
+    flex-wrap: nowrap;
+    align-items: flex-start;
+    gap: 3px;
+  }
+
+  .ipc-lane-desc {
+    flex-basis: auto;
+    white-space: normal;
+  }
+
+  .ipc-card {
+    flex-basis: 190px;
+    width: 190px;
+  }
+
+  .ipc-track {
+    padding: 3px 2px 9px;
+  }
+}
+
+@media (max-width: 480px) {
+  .ipc-sort-wrap > span {
+    display: none;
+  }
+
+  .ipc-sort {
+    max-width: 162px;
+  }
+
+  .ipc-summary-text span {
+    display: none;
+  }
 }
