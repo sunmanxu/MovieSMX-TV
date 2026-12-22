@@ -492,6 +492,7 @@ export function Categories(): JSX.Element {
 
   /* 首页左右滑切换分类：从右往左滑去下一个分类，从左往右滑回上一个分类 */
   const onCatPointerDown = (e: React.PointerEvent<HTMLDivElement>): void => {
+    if (isIp(cat)) return
     if (e.pointerType === 'mouse' || !e.isPrimary) return
     if (inSystemGestureZone(e.clientX, e.clientY)) return
     const t = e.target as Element | null
@@ -521,7 +522,7 @@ export function Categories(): JSX.Element {
     const s = swipeRef.current
     if (!s || s.id !== e.pointerId) return
     swipeRef.current = null
-    if (cancelled || s.axis !== 'h') return
+    if (cancelled || s.axis !== 'h' || isIp(cat)) return
     const dx = e.clientX - s.x
     if (Math.abs(dx) > 12) {
       suppressSwipeClick.current = true
