@@ -92,7 +92,7 @@ function prune<T>(all: Record<string, { at: number; data: T }>, max: number): vo
 
 function normTitle(s: string): string {
   return s
-    .replace(/[\s·:：\-—_,，.。!！?？'"“”‘’()（）[\]【】]/g, '')
+    .replace(/[\s·・•‧∙:：\-—_,，.。!！?？'"“”‘’()（）[\]【】]/g, '')
     .replace(/第[一二三四五六七八九十\d]+季/g, '')
     .toLowerCase()
 }
@@ -282,7 +282,7 @@ type BackdropResult = { url: string; overview?: string }
 
 const BACKDROP_TTL = 7 * 24 * 3600_000
 /** 缓存结构版本：升级背景图选取策略后，旧的低清缓存自动失效一次 */
-const BACKDROP_CACHE_VER = 3
+const BACKDROP_CACHE_VER = 5
 /** 失败只短暂记住，避免一次网络抖动让首页 Hero 长时间停留在模糊海报 */
 const BACKDROP_FAIL_TTL = 10_000
 const BACKDROP_MEM_TTL = 12 * 3600_000
@@ -441,6 +441,18 @@ function decodeHtml(s: string): string {
     .replace(/&amp;/g, '&')
 }
 
+const BID_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'
+let doubanBid = ''
+/** 豆瓣未登录访问 rexxar 接口需要一个 11 位随机 bid Cookie（和 MarcoMovie 的做法一致） */
+function doubanBidCookie(): string {
+  if (!doubanBid) {
+    let s = ''
+    for (let i = 0; i < 11; i++) s += BID_ALPHABET[Math.floor(Math.random() * BID_ALPHABET.length)]
+    doubanBid = s
+  }
+  return `bid=${doubanBid}`
+}
+
 function quickDoubanJson(url: string, referer: string, timeout = 6000): Promise<any> {
   let cookie = ''
   try {
@@ -448,12 +460,13 @@ function quickDoubanJson(url: string, referer: string, timeout = 6000): Promise<
   } catch {
     /* ignore */
   }
+  if (!/bid=/.test(cookie)) cookie = cookie ? `${cookie}; ${doubanBidCookie()}` : doubanBidCookie()
   const headers: Record<string, string> = {
     'User-Agent': UA_MOBILE,
     Referer: referer,
-    Accept: 'application/json, text/plain, */*'
+    Accept: 'application/json, text/plain, */*',
+    Cookie: cookie
   }
-  if (cookie) headers.Cookie = cookie
   return httpText(url, { timeout, retries: 0, headers }).then((txt) => JSON.parse(txt) as unknown)
 }
 
@@ -537,90 +550,277 @@ async function tmdbBackdropCandidates(name: string, year: string): Promise<Backd
   return out
 }
 
-async function doubanBackdropCandidates(name: string, year: string): Promise<BackdropCandidate[]> {
-  const cands = await searchDouban(name, year, 3500, 0)
-  const wy = yearOf(year)
-  const out: BackdropCandidate[] = []
-  const seen = new Set<string>()
-  for (const cand of cands.slice(0, 2)) {
-    const py = yearOf(cand.year)
-    if (wy && py && Math.abs(py - wy) > 2) continue
-    const kinds = cand.isTv ? ['tv', 'movie'] : ['movie']
-    for (const kind of kinds) {
-      try {
-        const data = await quickDoubanJson(
-          `https://m.douban.com/rexxar/api/v2/${kind}/${cand.id}/photos?start=0&count=40&type=S&for_mobile=1`,
-          `https://m.douban.com/${kind}/subject/${cand.id}/`
-        )
-        const photos: any[] = Array.isArray(data?.photos) ? data.photos : []
-        const local: BackdropCandidate[] = []
-        for (const p of photos) {
-          // 豆瓣官方剧照的 large 是 1920×1080 级别；raw 字段经常没有可用 url，留作最后兜底
-          const img = [p?.image?.large, p?.image?.normal, p?.image?.raw].find((x: any) => cleanHttpUrl(x?.url))
-          const w = Number(img?.width ?? 0)
-          const h = Number(img?.height ?? 0)
-          const url = cleanHttpUrl(img?.url)
-          if (!url || seen.has(url)) continue
-          const sc = cropScore(w, h)
-          if (sc < -900 || w < 1200) continue
-          seen.add(url)
-          const likes = Number(p?.likers_count ?? 0) + Number(p?.comments_count ?? 0)
-          local.push({
-            url,
-            referer: 'https://movie.douban.com/',
-            score: 60 + sc + Math.min(12, Math.log10(likes + 1) * 4)
-          })
-        }
-        local.sort((a, b) => b.score - a.score)
-        out.push(...local.slice(0, 4))
-        if (out.length >= 4) break
-      } catch {
-        /* 换下一个条目 / 下一个接口 */
-      }
+interface DoubanSubjectRef {
+  id: string
+  kind: '' | 'movie' | 'tv'
+  title: string
+  year: string
+  score: number
+}
+
+const doubanSubjectCache = new Map<string, { at: number; data: DoubanSubjectRef[] }>()
+
+function titleMatchScore(title: string, name: string): number {
+  const a = normTitle(title)
+  const b = normTitle(name)
+  if (!a || !b) return 0
+  if (a === b) return 100
+  if (a.includes(b) || b.includes(a)) return 60
+  return 0
+}
+
+/** 无登录 Cookie 时，豆瓣搜索接口会返回 403；改从必应网页结果里找豆瓣条目 ID */
+async function bingDoubanSubjectRefs(name: string, year: string): Promise<DoubanSubjectRef[]> {
+  const q = `${name} 豆瓣`
+  const html = await httpText(`https://cn.bing.com/search?q=${encodeURIComponent(q)}&setlang=zh-CN`, {
+    timeout: 4500,
+    retries: 0,
+    headers: {
+      'User-Agent':
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+      'Accept-Language': 'zh-CN,zh;q=0.9',
+      Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'
     }
-    if (out.length >= 4) break
+  })
+  const out: DoubanSubjectRef[] = []
+  const seen = new Set<string>()
+  const add = (idRaw: string, kind: DoubanSubjectRef['kind'], score: number): void => {
+    const id = String(idRaw || '')
+    if (!/^\d{5,10}$/.test(id) || seen.has(id)) return
+    seen.add(id)
+    out.push({ id, kind, title: '', year: '', score })
   }
+  for (const m of html.matchAll(/douban\.com\/doubanapp\/dispatch\?uri=(?:%2F|\/)(tv|movie)(?:%2F|\/)(\d+)/gi)) {
+    add(m[2], m[1].toLowerCase() === 'tv' ? 'tv' : 'movie', 80)
+  }
+  for (const m of html.matchAll(/(?:m\.)?douban\.com\/(tv|movie)\/subject\/(\d+)/gi)) {
+    add(m[2], m[1].toLowerCase() === 'tv' ? 'tv' : 'movie', 90)
+  }
+  for (const m of html.matchAll(/movie\.douban\.com\/subject\/(\d+)/gi)) {
+    add(m[1], '', 85)
+  }
+  return out.slice(0, 5)
+}
+
+async function doubanSubjectInfo(ref: DoubanSubjectRef): Promise<{ kind: 'movie' | 'tv'; title: string; year: string } | null> {
+  const kinds: Array<'movie' | 'tv'> = ref.kind ? [ref.kind, ref.kind === 'tv' ? 'movie' : 'tv'] : ['movie', 'tv']
+  for (const kind of kinds) {
+    try {
+      const d = await quickDoubanJson(`https://m.douban.com/rexxar/api/v2/${kind}/${ref.id}`, 'https://m.douban.com/', 4000)
+      const title = String(d?.title ?? d?.name ?? '')
+      const yr = String(d?.year ?? '')
+      if (!title) continue
+      return { kind: d?.subtype === 'tv' ? 'tv' : d?.subtype === 'movie' ? 'movie' : kind, title, year: yr }
+    } catch {
+      /* 换另一个类型再试 */
+    }
+  }
+  return null
+}
+
+/** 拿到可用的豆瓣条目（带 bid Cookie 的 rexxar 剧照接口不需要登录） */
+async function resolveDoubanSubjects(name: string, year: string): Promise<DoubanSubjectRef[]> {
+  const ck = `${normTitle(name)}|${yearOf(year)}`
+  const hit = doubanSubjectCache.get(ck)
+  if (hit && Date.now() - hit.at < 30 * 60_000) return hit.data
+  let hasCookie = false
+  try {
+    hasCookie = Boolean(String((getSettings() as unknown as { doubanCookie?: string }).doubanCookie ?? '').trim())
+  } catch {
+    /* ignore */
+  }
+  const [searchRes, bingRes] = await Promise.all([
+    hasCookie ? searchDouban(name, year, 2500, 0).catch(() => [] as SearchCand[]) : Promise.resolve([] as SearchCand[]),
+    bingDoubanSubjectRefs(name, year).catch(() => [] as DoubanSubjectRef[])
+  ])
+  const refs: DoubanSubjectRef[] = []
+  const seen = new Set<string>()
+  const push = (r: DoubanSubjectRef): void => {
+    if (seen.has(r.id)) return
+    seen.add(r.id)
+    refs.push(r)
+  }
+  for (const c of searchRes.slice(0, 3)) {
+    push({ id: c.id, kind: c.isTv ? 'tv' : 'movie', title: c.title, year: c.year, score: c.score })
+  }
+  for (const b of bingRes) push(b)
+
+  const wy = yearOf(year)
+  const verified: DoubanSubjectRef[] = []
+  for (const ref of refs.slice(0, 5)) {
+    const info = await doubanSubjectInfo(ref)
+    if (!info) continue
+    const ts = titleMatchScore(info.title, name)
+    if (!ts) continue
+    const py = yearOf(info.year || ref.year)
+    // 有明确年份时允许 ±2 年误差（部分源给的年份本身就不准），避免把老片/同名续集横图套到新片上
+    if (wy && py && Math.abs(wy - py) > 2) continue
+    verified.push({
+      id: ref.id,
+      kind: info.kind,
+      title: info.title,
+      year: info.year || ref.year,
+      score: ts + ref.score + (wy && py && wy === py ? 60 : 0)
+    })
+  }
+  verified.sort((a, b) => b.score - a.score)
+  const out = verified.slice(0, 3)
+  doubanSubjectCache.set(ck, { at: Date.now(), data: out })
   return out
 }
 
-async function bingBackdropCandidates(name: string, year: string): Promise<BackdropCandidate[]> {
-  const q = encodeURIComponent(`${name}${year ? ` ${year}` : ''} 电影 剧照 横图`)
-  const html = await httpText(`https://cn.bing.com/images/async?q=${q}&first=0&count=24&mmasync=1`, {
-    timeout: 5500,
-    retries: 0,
-    headers: { Referer: `https://cn.bing.com/images/search?q=${q}` }
-  })
+async function doubanBackdropCandidates(name: string, year: string): Promise<BackdropCandidate[]> {
+  const refs = await resolveDoubanSubjects(name, year)
+  const out: BackdropCandidate[] = []
+  const seen = new Set<string>()
+  for (const ref of refs.slice(0, 2)) {
+    try {
+      const data = await quickDoubanJson(
+        `https://m.douban.com/rexxar/api/v2/${ref.kind}/${ref.id}/photos?start=0&count=40&type=S&for_mobile=1`,
+        `https://m.douban.com/${ref.kind}/subject/${ref.id}/`,
+        5000
+      )
+      const photos: any[] = Array.isArray(data?.photos) ? data.photos : []
+      const local: BackdropCandidate[] = []
+      for (const p of photos) {
+        // 豆瓣官方剧照的 large 常见 1600×900 / 1600×1065，raw 字段经常没有可用 url
+        const img = [p?.image?.large, p?.image?.normal, p?.image?.raw].find((x: any) => cleanHttpUrl(x?.url))
+        const w = Number(img?.width ?? 0)
+        const h = Number(img?.height ?? 0)
+        const url = cleanHttpUrl(img?.url)
+        if (!url || seen.has(url)) continue
+        const sc = cropScore(w, h)
+        if (sc < -900 || w < 1100) continue
+        seen.add(url)
+        const likes = Number(p?.likers_count ?? 0) + Number(p?.comments_count ?? 0)
+        local.push({
+          url,
+          referer: 'https://movie.douban.com/',
+          score: 78 + sc + Math.min(12, Math.log10(likes + 1) * 4)
+        })
+      }
+      local.sort((a, b) => b.score - a.score)
+      out.push(...local.slice(0, 5))
+      if (out.length >= 6) break
+    } catch {
+      /* 换下一个条目 */
+    }
+  }
+  return out.sort((a, b) => b.score - a.score).slice(0, 6)
+}
+
+/** B 站番剧/影视搜索自带 16:9 高清横版封面，作为豆瓣剧照的补充 */
+async function bilibiliBackdropCandidates(name: string, year: string): Promise<BackdropCandidate[]> {
+  const headers = {
+    'User-Agent':
+      'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 MicroMessenger/8.0.40',
+    Referer: 'https://www.bilibili.com/',
+    Accept: 'application/json, text/plain, */*'
+  }
   const want = normTitle(name)
+  const wy = yearOf(year)
+  const out: BackdropCandidate[] = []
+  const seen = new Set<string>()
+  for (const searchType of ['media_bangumi', 'media_ft']) {
+    try {
+      const txt = await httpText(
+        `https://api.bilibili.com/x/web-interface/search/type?search_type=${searchType}&keyword=${encodeURIComponent(name)}&page=1`,
+        { timeout: 4000, retries: 0, headers }
+      )
+      const data = JSON.parse(txt) as any
+      const items: any[] = Array.isArray(data?.data?.result) ? data.data.result : []
+      for (const it of items) {
+        const title = decodeHtml(String(it?.title ?? '').replace(/<[^>]+>/g, ''))
+        if (!title || !titleMatchScore(title, name)) continue
+        const pub = Number(it?.pubtime ?? 0)
+        const py = pub > 1e9 ? new Date(pub * 1000).getFullYear() : 0
+        if (wy && py && Math.abs(wy - py) > 1) continue
+        const fields = [it?.horizontal_cover_16_9, it?.horizontal_cover_16_10, it?.horizontal_cover, it?.cover]
+        const raw = fields.find((x: any) => cleanHttpUrl(x))
+        if (!raw) continue
+        const url = cleanHttpUrl(raw).replace(/@[^/?#]*$/, '')
+        if (!url || seen.has(url)) continue
+        seen.add(url)
+        const wideBonus = cleanHttpUrl(it?.horizontal_cover_16_9) === cleanHttpUrl(raw) ? 8 : 0
+        out.push({
+          url,
+          referer: 'https://www.bilibili.com/',
+          score: 70 + wideBonus + (wy && py === wy ? 12 : 0)
+        })
+      }
+    } catch {
+      /* B 站接口偶发 412，忽略即可 */
+    }
+  }
+  return out.sort((a, b) => b.score - a.score).slice(0, 5)
+}
+
+function bingCaptionMatches(caption: string, name: string): boolean {
+  const hay = normTitle(caption)
+  const full = normTitle(name)
+  if (!hay || !full) return false
+  const bad = /动态漫|动态漫画|解说|游戏|手游|壁纸|模板|素材|百科|课程|小说|二手|下载|听书|有声/.test(caption)
+  if (bad) return false
+  if (hay.includes(full)) return true
+  // 带副标题的片名允许只匹配冒号前的主体，但主体至少 4 个字，避免「鼹鼠的故事」误中
+  const base = normTitle(name.split(/[：:]/)[0])
+  return base.length >= 4 && hay.includes(base)
+}
+
+async function bingBackdropCandidates(name: string, year: string): Promise<BackdropCandidate[]> {
+  const queries = [`"${name}" 剧照 -动态漫画 -动态漫`, `"${name}"${year ? ` ${year}` : ''} 剧照 -动态漫画 -动态漫`]
+  const qft = encodeURIComponent('+filterui:aspect-wide+filterui:imagesize-large')
+  const headers = {
+    'User-Agent':
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+    Referer: 'https://cn.bing.com/',
+    'Accept-Language': 'zh-CN,zh;q=0.9'
+  }
+  const pages = await Promise.all(
+    queries.map((q) =>
+      httpText(
+        `https://cn.bing.com/images/async?q=${encodeURIComponent(q)}&first=1&count=20&qft=${qft}`,
+        { timeout: 5000, retries: 0, headers }
+      ).catch(() => '')
+    )
+  )
   const y = String(yearOf(year) || '')
   const out: BackdropCandidate[] = []
   const seen = new Set<string>()
-  const re = /\bm="([^"]+)"/g
-  let m: RegExpExecArray | null
-  while ((m = re.exec(html)) && out.length < 8) {
-    let j: any
-    try {
-      j = JSON.parse(decodeHtml(m[1]))
-    } catch {
-      continue
+  for (const html of pages) {
+    const re = /\bm="([^"]+)"/g
+    let m: RegExpExecArray | null
+    while ((m = re.exec(html)) && out.length < 10) {
+      let j: any
+      try {
+        j = JSON.parse(decodeHtml(m[1]))
+      } catch {
+        continue
+      }
+      const url = cleanHttpUrl(j?.murl)
+      if (!url || seen.has(url)) continue
+      const caption = `${j?.t ?? ''} ${j?.desc ?? ''}`
+      if (!bingCaptionMatches(caption, name)) continue
+      const hay = normTitle(caption)
+      seen.add(url)
+      const dimMatch =
+        /(?:^|[\/_-])w(\d{2,5})h(\d{2,5})(?:[\/_.-]|$)/i.exec(url) ||
+        /[?&](?:w|width)=(\d{2,5}).*?[?&](?:h|height)=(\d{2,5})/i.exec(url)
+      const w = dimMatch ? Number(dimMatch[1]) : 0
+      const h = dimMatch ? Number(dimMatch[2]) : 0
+      if (w && h) {
+        if (w < 600 || w / h < 1.3 || w / h > 2.8) continue
+      }
+      // URL 里自带尺寸的：>=1400 加分；<1400 的已知小图排到无尺寸信息的大图后面
+      const dimScore = w && h ? (w >= 1400 ? cropScore(w, h) + Math.min(12, w / 300) : -60 + cropScore(w, h)) : 0
+      out.push({
+        url,
+        referer: 'https://cn.bing.com/',
+        score: 74 + (y && hay.includes(y) ? 12 : 0) + dimScore
+      })
     }
-    const url = cleanHttpUrl(j?.murl)
-    if (!url || seen.has(url)) continue
-    const hay = normTitle(`${j?.t ?? ''} ${j?.desc ?? ''} ${j?.purl ?? ''}`)
-    if (want && !hay.includes(want)) continue
-    seen.add(url)
-    const dimMatch =
-      /(?:^|[\/_-])w(\d{2,5})h(\d{2,5})(?:[\/_.-]|$)/i.exec(url) ||
-      /[?&](?:w|width)=(\d{2,5}).*?[?&](?:h|height)=(\d{2,5})/i.exec(url)
-    const w = dimMatch ? Number(dimMatch[1]) : 0
-    const h = dimMatch ? Number(dimMatch[2]) : 0
-    if (w && h && (w / h < 1.3 || w / h > 2.8)) continue
-    out.push({
-      url,
-      referer: 'https://cn.bing.com/',
-      score: 55 + (y && hay.includes(y) ? 12 : 0) + cropScore(w, h)
-    })
   }
-  return out.sort((a, b) => b.score - a.score)
+  return out.sort((a, b) => b.score - a.score).slice(0, 8)
 }
 
 async function so360BackdropCandidates(name: string, year: string): Promise<BackdropCandidate[]> {
@@ -787,41 +987,87 @@ async function fetchBackdropBlob(
   throw lastErr
 }
 
-/** 按评分从高到低依次下载，先拿到最高清的候选；只有全部主地址失败才退到低清兜底图 */
-async function fetchFirstBackdrop(
+/** 按评分从高到低依次下载，要求实际解码宽度 >= minWidth；只有全部主地址失败才退到 alt 兜底地址 */
+async function fetchBackdropAtLeast(
   cands: BackdropCandidate[],
-  limit: number
+  limit: number,
+  minWidth: number
 ): Promise<{ cand: BackdropCandidate; url: string; srcUrl: string; srcReferer?: string } | null> {
   const list = cands.slice(0, limit)
   if (!list.length) return null
   for (const cand of list) {
     try {
-      // 第一轮只接受实际宽度 >= 1400 的原图（百度给的 width 元数据可能虚标，必须看实际解码尺寸）
-      const fetched = await fetchBackdropBlob({ url: cand.url, referer: cand.referer, score: cand.score }, 1400)
+      const fetched = await fetchBackdropBlob({ url: cand.url, referer: cand.referer, score: cand.score }, minWidth)
       return { cand, url: fetched.url, srcUrl: fetched.srcUrl, srcReferer: fetched.srcReferer }
     } catch {
       /* 试下一张 */
     }
   }
-  for (const cand of list) {
-    if (!cand.alt?.url || cand.alt.url === cand.url) continue
-    try {
-      const fetched = await fetchBackdropBlob({ url: cand.alt.url, referer: cand.alt.referer, score: cand.score }, 480)
-      return { cand, url: fetched.url, srcUrl: fetched.srcUrl, srcReferer: fetched.srcReferer }
-    } catch {
-      /* 试下一张的兜底图 */
-    }
-  }
-  // 都没有高清图时，宁可退回低清主图也不要空着
-  for (const cand of list) {
-    try {
-      const fetched = await fetchBackdropBlob({ url: cand.url, referer: cand.referer, score: cand.score }, 480)
-      return { cand, url: fetched.url, srcUrl: fetched.srcUrl, srcReferer: fetched.srcReferer }
-    } catch {
-      /* 继续 */
+  if (minWidth <= 480) {
+    for (const cand of list) {
+      if (!cand.alt?.url || cand.alt.url === cand.url) continue
+      try {
+        const fetched = await fetchBackdropBlob({ url: cand.alt.url, referer: cand.alt.referer, score: cand.score }, 480)
+        return { cand, url: fetched.url, srcUrl: fetched.srcUrl, srcReferer: fetched.srcReferer }
+      } catch {
+        /* 试下一张的兜底图 */
+      }
     }
   }
   return null
+}
+
+/** 先要高清图（>=1400），没有就退到任意横图（>=480） */
+async function fetchFirstBackdrop(
+  cands: BackdropCandidate[],
+  limit: number
+): Promise<{ cand: BackdropCandidate; url: string; srcUrl: string; srcReferer?: string } | null> {
+  return (await fetchBackdropAtLeast(cands, limit, 1400)) || (await fetchBackdropAtLeast(cands, limit, 480))
+}
+
+function backdropProviders(): Array<{ name: string; run: (n: string, y: string) => Promise<BackdropCandidate[]> }> {
+  return [
+    { name: 'tmdb', run: tmdbBackdropCandidates },
+    { name: 'douban', run: doubanBackdropCandidates },
+    { name: 'bilibili', run: bilibiliBackdropCandidates },
+    { name: 'bing', run: bingBackdropCandidates },
+    { name: 'baidu', run: baiduBackdropCandidates },
+    { name: '360', run: so360BackdropCandidates }
+  ]
+}
+
+type PickedBackdrop = { cand: BackdropCandidate; url: string; srcUrl: string; srcReferer?: string }
+
+async function commitBackdropPick(
+  providerName: string,
+  picked: PickedBackdrop,
+  storeKey: string,
+  file: JsonFile<BackdropStore>
+): Promise<BackdropResult> {
+  const usedUrl = picked.srcUrl || picked.cand.url
+  const usedReferer = picked.srcReferer ?? picked.cand.referer
+  markBackdropUsed(storeKey, usedUrl)
+  keepBackdropBlob(storeKey, picked.url, picked.cand.overview)
+  file.update((all) => {
+    const next: BackdropStore = {
+      ...all,
+      [storeKey]: {
+        at: Date.now(),
+        url: usedUrl,
+        referer: usedReferer,
+        source: providerName,
+        v: BACKDROP_CACHE_VER,
+        keyTag: backdropKeyTag()
+      }
+    }
+    pruneBackdrops(next)
+    return next
+  })
+  return { url: picked.url, overview: picked.cand.overview }
+}
+
+function providerLimit(name: string): number {
+  return name === 'douban' || name === 'tmdb' ? 2 : name === 'bing' ? 6 : 4
 }
 
 async function resolveBackdrop(name: string, year: string, key: string): Promise<BackdropResult | null> {
@@ -843,15 +1089,11 @@ async function resolveBackdrop(name: string, year: string, key: string): Promise
     }
   }
 
-  // 线路顺序：TMDB → 豆瓣官方剧照 → 百度图片 → 必应图片 → 360 图片
-  const providers: Array<{ name: string; run: (n: string, y: string) => Promise<BackdropCandidate[]> }> = [
-    { name: 'tmdb', run: tmdbBackdropCandidates },
-    { name: 'douban', run: doubanBackdropCandidates },
-    { name: 'baidu', run: baiduBackdropCandidates },
-    { name: 'bing', run: bingBackdropCandidates },
-    { name: '360', run: so360BackdropCandidates }
-  ]
+  // 线路顺序：TMDB → 豆瓣官方剧照 → B 站横版封面 → 必应大尺寸横图 → 百度图片 → 360 图片
+  // 无 TMDB Key 时，豆瓣官方剧照（1600px 左右）和必应横图是首页 Hero 清晰度的主要来源
+  const providers = backdropProviders()
 
+  const collected: Array<{ name: string; list: BackdropCandidate[] }> = []
   for (const provider of providers) {
     let list: BackdropCandidate[] = []
     try {
@@ -860,29 +1102,15 @@ async function resolveBackdrop(name: string, year: string, key: string): Promise
       continue
     }
     if (!list.length) continue
-    const picked = await fetchFirstBackdrop(list, provider.name === 'douban' || provider.name === 'tmdb' ? 2 : 3)
-    if (picked) {
-      const usedUrl = picked.srcUrl || picked.cand.url
-      const usedReferer = picked.srcReferer ?? picked.cand.referer
-      keepBackdropBlob(key, picked.url, picked.cand.overview)
-      markBackdropUsed(key, usedUrl)
-      file.update((all) => {
-        const next: BackdropStore = {
-          ...all,
-          [key]: {
-            at: Date.now(),
-            url: usedUrl,
-            referer: usedReferer,
-            source: provider.name,
-            v: BACKDROP_CACHE_VER,
-            keyTag: backdropKeyTag()
-          }
-        }
-        pruneBackdrops(next)
-        return next
-      })
-      return { url: picked.url, overview: picked.cand.overview }
-    }
+    const limit = providerLimit(provider.name)
+    // 第一轮只接受真实解码宽度 >=1400 的高清图；就算当前线路只有低清图，也继续看看后面的线路
+    const picked = await fetchBackdropAtLeast(list, limit, 1400)
+    if (picked) return commitBackdropPick(provider.name, picked, key, file)
+    collected.push({ name: provider.name, list })
+  }
+  for (const item of collected) {
+    const picked = await fetchBackdropAtLeast(item.list, providerLimit(item.name), 480)
+    if (picked) return commitBackdropPick(item.name, picked, key, file)
   }
 
   file.update((all) => {
@@ -944,16 +1172,11 @@ export async function metaBackdropRefresh(
   const clean = String(name ?? '').trim()
   if (!clean) return null
   const key = metaKey(clean, year)
-  const providers: Array<{ name: string; run: (n: string, y: string) => Promise<BackdropCandidate[]> }> = [
-    { name: 'tmdb', run: tmdbBackdropCandidates },
-    { name: 'douban', run: doubanBackdropCandidates },
-    { name: 'baidu', run: baiduBackdropCandidates },
-    { name: 'bing', run: bingBackdropCandidates },
-    { name: '360', run: so360BackdropCandidates }
-  ]
+  const providers = backdropProviders()
   const file = await backdropFile()
   const used = backdropUsed.get(key) ?? new Set<string>()
   const tryFind = async (n: string, y: string, storeKey: string): Promise<BackdropResult | null> => {
+    const collected: Array<{ name: string; list: BackdropCandidate[] }> = []
     for (const provider of providers) {
       let list: BackdropCandidate[] = []
       try {
@@ -963,28 +1186,13 @@ export async function metaBackdropRefresh(
       }
       const fresh = list.filter((c) => !used.has(c.url))
       if (!fresh.length) continue
-      const picked = await fetchFirstBackdrop(fresh, 3)
-      if (!picked) continue
-      const usedUrl = picked.srcUrl || picked.cand.url
-      const usedReferer = picked.srcReferer ?? picked.cand.referer
-      markBackdropUsed(storeKey, usedUrl)
-      keepBackdropBlob(storeKey, picked.url, picked.cand.overview)
-      file.update((all) => {
-        const next: BackdropStore = {
-          ...all,
-          [storeKey]: {
-            at: Date.now(),
-            url: usedUrl,
-            referer: usedReferer,
-            source: provider.name,
-            v: BACKDROP_CACHE_VER,
-            keyTag: backdropKeyTag()
-          }
-        }
-        pruneBackdrops(next)
-        return next
-      })
-      return { url: picked.url, overview: picked.cand.overview }
+      const picked = await fetchBackdropAtLeast(fresh, provider.name === 'bing' ? 5 : 3, 1400)
+      if (picked) return commitBackdropPick(provider.name, picked, storeKey, file)
+      collected.push({ name: provider.name, list: fresh })
+    }
+    for (const item of collected) {
+      const picked = await fetchBackdropAtLeast(item.list, item.name === 'bing' ? 5 : 3, 480)
+      if (picked) return commitBackdropPick(item.name, picked, storeKey, file)
     }
     return null
   }
