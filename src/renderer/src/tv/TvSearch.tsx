@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { pinyin } from 'pinyin-pro'
+import qrcode from 'qrcode-generator'
 import type { VodBundle } from '@shared/types'
 import { CURATED } from '@shared/curated'
 import { Icon } from '@/components/Icon'
 import { focusFirstTv } from './tvFocus'
 import { listenTvVoice } from './tvVoice'
+import { onTvSearchQrKeyword, startTvSearchQr, stopTvSearchQr } from './tvSearchQr'
 
 const RECENT_KEY = 'mx.recentSearch'
 const RECENT_MAX = 10
@@ -163,6 +165,13 @@ export function TvSearch(): JSX.Element {
   const [padMode, setPadMode] = useState<PadMode>('t9')
   const [voiceBusy, setVoiceBusy] = useState(false)
   const [voiceTip, setVoiceTip] = useState('')
+  const [qrOpen, setQrOpen] = useState(false)
+  const [qrStarting, setQrStarting] = useState(false)
+  const [qrUrl, setQrUrl] = useState('')
+  const [qrImg, setQrImg] = useState('')
+  const [qrError, setQrError] = useState('')
+  const [qrTip, setQrTip] = useState('')
+  const [qrExpired, setQrExpired] = useState(false)
   const [dockOpen, setDockOpen] = useState(!wd)
   const [sourceFilter, setSourceFilter] = useState('all')
   const [pool, setPool] = useState<TitleEntry[]>(() => CURATED.map((x) => makeEntry(x.name)))
@@ -170,6 +179,9 @@ export function TvSearch(): JSX.Element {
   const resultRef = useRef<HTMLDivElement>(null)
   const resultFocusRef = useRef('')
   const padRef = useRef<{ key: string; at: number; char: string } | null>(null)
+  const qrOpenRef = useRef(false)
+  const qrCloseRef = useRef<HTMLButtonElement>(null)
+  const qrTimerRef = useRef<number | null>(null)
 
   useEffect(() => {
     setDraft(wd)
@@ -410,6 +422,122 @@ export function TvSearch(): JSX.Element {
     setPadMode(mode)
   }
 
+  const clearQrTimer = (): void => {
+    if (qrTimerRef.current) {
+      window.clearTimeout(qrTimerRef.current)
+      qrTimerRef.current = null
+    }
+  }
+
+  const closeQr = (): void => {
+    qrOpenRef.current = false
+    setQrOpen(false)
+    setQrStarting(false)
+    setQrUrl('')
+    setQrImg('')
+    setQrError('')
+    setQrTip('')
+    setQrExpired(false)
+    clearQrTimer()
+    void stopTvSearchQr()
+  }
+
+  const openQr = async (): Promise<void> => {
+    if (qrStarting) return
+    clearQrTimer()
+    qrOpenRef.current = true
+    setQrOpen(true)
+    setQrStarting(true)
+    setQrError('')
+    setQrTip('')
+    setQrExpired(false)
+    setQrUrl('')
+    setQrImg('')
+    const r = await startTvSearchQr(draft, recent)
+    if (!qrOpenRef.current) {
+      void stopTvSearchQr()
+      return
+    }
+    setQrStarting(false)
+    if (!r.ok || !r.url) {
+      setQrError(r.error || '扫码服务启动失败')
+      return
+    }
+    setQrUrl(r.url)
+    try {
+      const q = qrcode(0, 'M')
+      q.addData(r.url)
+      q.make()
+      setQrImg(q.createDataURL(7, 4))
+    } catch {
+      setQrError('二维码生成失败，请重试')
+    }
+    const ttl = Math.max(1000, (r.expiresAt ?? Date.now() + 600000) - Date.now())
+    qrTimerRef.current = window.setTimeout(() => {
+      setQrExpired(true)
+      void stopTvSearchQr()
+    }, ttl)
+  }
+
+  useEffect(() => {
+    let disposed = false
+    let handle: { remove: () => Promise<void> } | null = null
+    void onTvSearchQrKeyword((ev) => {
+      if (!qrOpenRef.current) return
+      const text = String(ev.keyword ?? '').trim()
+      if (ev.action === 'clear') {
+        setDraft('')
+        setVoiceTip('')
+        setQrTip('已清空电视搜索框')
+        return
+      }
+      if (!text) return
+      setDraft(text)
+      setVoiceTip('')
+      if (ev.action === 'sync') {
+        setQrTip(`已同步到搜索框：${text}`)
+        return
+      }
+      closeQr()
+      submit(text)
+    }).then((h) => {
+      if (disposed) void h?.remove()
+      else handle = h
+    })
+    return () => {
+      disposed = true
+      void handle?.remove()
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  useEffect(() => {
+    if (!qrOpen) return
+    const t = window.setTimeout(() => qrCloseRef.current?.focus({ preventScroll: true }), 80)
+    return () => window.clearTimeout(t)
+  }, [qrOpen])
+
+  useEffect(() => {
+    if (!qrOpen) return
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        e.stopPropagation()
+        closeQr()
+      }
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [qrOpen])
+
+  useEffect(() => {
+    return () => {
+      clearQrTimer()
+      void stopTvSearchQr()
+    }
+  }, [])
+
   const renderTitle = (title: string): JSX.Element => {
     const hit = matchRange(title, draft)
     if (!hit) return <>{title}</>
@@ -438,7 +566,7 @@ export function TvSearch(): JSX.Element {
                 inputMode="none"
                 autoComplete="off"
                 value={draft}
-                placeholder="输入片名 · 语音或小键盘"
+                placeholder="输入片名 · 语音 / 扫码 / 键盘"
                 onChange={(e) => {
                   setDraft(e.target.value)
                   setVoiceTip('')
@@ -453,9 +581,20 @@ export function TvSearch(): JSX.Element {
                 data-tv-focus
                 disabled={voiceBusy}
                 aria-label="语音输入"
+                title="语音输入"
                 onClick={() => void startVoice()}
               >
                 <Icon name="mic" size={19} />
+              </button>
+              <button
+                type="button"
+                className="tv-dock-voice tv-dock-qr"
+                data-tv-focus
+                aria-label="手机扫码输入"
+                title="手机扫码输入"
+                onClick={() => void openQr()}
+              >
+                <Icon name="qr" size={19} />
               </button>
             </div>
 
@@ -743,6 +882,73 @@ export function TvSearch(): JSX.Element {
           <Icon name="chevron-left" size={15} />
           展开搜索框
         </button>
+      ) : null}
+
+      {qrOpen ? (
+        <div className="tv-modal-mask" onClick={closeQr}>
+          <div
+            className="tv-modal tv-qr-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-label="手机扫码输入"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="tv-qr-code">
+              {qrStarting ? (
+                <div className="tv-qr-loading">二维码生成中…</div>
+              ) : qrImg && !qrError && !qrExpired ? (
+                <img src={qrImg} alt="手机扫码输入二维码" />
+              ) : (
+                <div className="tv-qr-placeholder">
+                  <Icon name="qr" size={72} />
+                </div>
+              )}
+            </div>
+            <div className="tv-qr-info">
+              <span className="tv-qr-eyebrow">MOVIESMX · 手机扫码输入</span>
+              <h2>{qrExpired ? '二维码已过期' : qrError ? '扫码输入不可用' : '手机输入 · 电视搜片'}</h2>
+              {qrStarting ? (
+                <p className="tv-qr-desc">正在准备扫码页面…</p>
+              ) : qrError ? (
+                <p className="tv-qr-desc error">{qrError}</p>
+              ) : qrExpired ? (
+                <p className="tv-qr-desc">二维码有效期为 10 分钟，请重新生成后再扫一次。</p>
+              ) : (
+                <p className="tv-qr-desc">
+                  手机连接同一 Wi-Fi，用相机或浏览器扫码；输入片名后点「立即在电视上搜索」，电视会自动开始搜索。
+                </p>
+              )}
+              {qrUrl && !qrError && !qrExpired ? <div className="tv-qr-url">{qrUrl}</div> : null}
+              {!qrStarting && !qrError && !qrExpired ? (
+                <div className={`tv-qr-status${qrTip ? ' ok' : ''}`}>
+                  <i />
+                  {qrTip || '等待手机输入…'}
+                </div>
+              ) : null}
+              <div className="tv-qr-actions">
+                {qrError || qrExpired ? (
+                  <button
+                    type="button"
+                    className="tv-btn primary"
+                    data-tv-focus
+                    onClick={() => void openQr()}
+                  >
+                    重新生成
+                  </button>
+                ) : null}
+                <button
+                  ref={qrCloseRef}
+                  type="button"
+                  className="tv-btn"
+                  data-tv-focus
+                  onClick={closeQr}
+                >
+                  {qrError || qrExpired ? '关闭' : '关闭扫码'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
       ) : null}
     </div>
   )
