@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
+import { pinyin } from 'pinyin-pro'
 import type { VodBundle } from '@shared/types'
 import { CURATED } from '@shared/curated'
 import { Icon } from '@/components/Icon'
@@ -29,15 +30,56 @@ const T9_KEYS: Array<{ key: string; letters: string }> = [
 const T9_LETTERS: Record<string, string> = Object.fromEntries(T9_KEYS.map((k) => [k.key, k.letters]))
 const T9_CYCLE_MS = 1500
 
-type PadMode = 'qwerty' | 't9' | 'num'
+const HOT_KEYWORDS = ['复仇者联盟5', '流浪地球2', '繁花', '庆余年2', '三体']
+
+const HOT_PICKS: Array<{ name: string; year: string; kind: string }> = [
+  { name: '流浪地球2', year: '2023', kind: '电影 · 科幻' },
+  { name: '繁花', year: '2023', kind: '剧集 · 剧情' },
+  { name: '奥本海默', year: '2023', kind: '电影 · 传记' },
+  { name: '漫长的季节', year: '2023', kind: '剧集 · 悬疑' },
+  { name: '周处除三害', year: '2023', kind: '电影 · 动作' },
+  { name: '狂飙', year: '2023', kind: '剧集 · 犯罪' },
+  { name: '哪吒之魔童降世', year: '2019', kind: '电影 · 动画' },
+  { name: '三体', year: '2023', kind: '剧集 · 科幻' }
+]
+
+type PadMode = 't9' | 'qwerty' | 'num'
 
 interface TitleEntry {
   name: string
   year?: string
+  pyFull: string
+  pyInit: string
 }
 
 interface Suggestion extends TitleEntry {
   score: number
+}
+
+const pyCache = new Map<string, { full: string; init: string }>()
+
+function pyKeys(name: string): { full: string; init: string } {
+  const hit = pyCache.get(name)
+  if (hit) return hit
+  let full = ''
+  let init = ''
+  try {
+    const arr = pinyin(name, { toneType: 'none', type: 'array' }) as string[]
+    full = arr.join('').toLowerCase().replace(/[^a-z0-9]/g, '')
+    const ini = pinyin(name, { pattern: 'first', toneType: 'none', type: 'array' }) as string[]
+    init = ini.join('').toLowerCase().replace(/[^a-z0-9]/g, '')
+  } catch {
+    full = name.toLowerCase().replace(/[^a-z0-9]/g, '')
+    init = full
+  }
+  const v = { full, init }
+  pyCache.set(name, v)
+  return v
+}
+
+function makeEntry(name: string, year?: string): TitleEntry {
+  const { full, init } = pyKeys(name)
+  return { name, year, pyFull: full, pyInit: init }
 }
 
 function readRecent(): string[] {
@@ -70,7 +112,7 @@ function mergeTitles(target: Map<string, TitleEntry>, entries: Array<{ name?: st
     if (!name) continue
     const k = normQ(name)
     if (!k || target.has(k)) continue
-    target.set(k, { name, year: raw.year ? String(raw.year) : undefined })
+    target.set(k, makeEntry(name, raw.year ? String(raw.year) : undefined))
   }
 }
 
@@ -90,7 +132,8 @@ function matchRange(title: string, q: string): { start: number; len: number } | 
   if (!lq) return null
   const direct = lower.indexOf(lq)
   if (direct >= 0) return { start: direct, len: lq.length }
-  // 去掉空格/标点后还能匹配上的情况：逐字符找出对应的原位置
+  // 只有包含中文时才走去标点匹配；纯拼音靠候选列表展示中文片名
+  if (!/[\u4e00-\u9fff]/.test(lq)) return null
   const nq = normQ(q)
   if (!nq) return null
   const chars: Array<{ ch: string; idx: number }> = []
@@ -117,12 +160,15 @@ export function TvSearch(): JSX.Element {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [recent, setRecent] = useState<string[]>(readRecent)
-  const [padMode, setPadMode] = useState<PadMode>('qwerty')
+  const [padMode, setPadMode] = useState<PadMode>('t9')
   const [voiceBusy, setVoiceBusy] = useState(false)
   const [voiceTip, setVoiceTip] = useState('')
-  const [pool, setPool] = useState<TitleEntry[]>(() => CURATED.map((x) => ({ name: x.name })))
+  const [dockOpen, setDockOpen] = useState(!wd)
+  const [sourceFilter, setSourceFilter] = useState('all')
+  const [pool, setPool] = useState<TitleEntry[]>(() => CURATED.map((x) => makeEntry(x.name)))
   const inputRef = useRef<HTMLInputElement>(null)
   const resultRef = useRef<HTMLDivElement>(null)
+  const resultFocusRef = useRef('')
   const padRef = useRef<{ key: string; at: number; char: string } | null>(null)
 
   useEffect(() => {
@@ -130,7 +176,11 @@ export function TvSearch(): JSX.Element {
   }, [wd])
 
   useEffect(() => {
-    focusFirstTv()
+    const t = window.setTimeout(() => {
+      if (inputRef.current) inputRef.current.focus({ preventScroll: true })
+      else focusFirstTv()
+    }, 120)
+    return () => window.clearTimeout(t)
   }, [])
 
   /* 搜索补全词库：精选片单 + 漫威/DC 片池 + 首页缓存 + 播放历史 + 最近搜索 */
@@ -155,21 +205,38 @@ export function TvSearch(): JSX.Element {
     }
   }, [])
 
+  const isLatinDraft = useMemo(() => /^[a-z0-9\s-]+$/i.test(draft.trim()), [draft])
+
   const suggestions = useMemo<Suggestion[]>(() => {
     const q = draft.trim()
     if (!q) return []
     const lq = q.toLowerCase()
     const nq = normQ(q)
+    const nqAscii = lq.replace(/[^a-z0-9]/g, '')
+    const latin = /^[a-z0-9]+$/.test(nqAscii) && /^[a-z0-9\s-]+$/i.test(q)
     const out: Suggestion[] = []
     for (const item of pool) {
       const lower = item.name.toLowerCase()
-      const nn = normQ(item.name)
-      if (lower === lq || nn === nq) continue
-      let sc = 0
-      if (lower.startsWith(lq) || nn.startsWith(nq)) sc += 100
-      else if (lower.includes(lq) || nn.includes(nq)) sc += 60
-      else continue
-      sc -= Math.min(24, item.name.length) * 0.3
+      const exact = lower === lq
+      let sc = -1
+      if (exact) {
+        sc = 130
+      } else if (!latin) {
+        const nn = normQ(item.name)
+        if (lower.startsWith(lq) || nn.startsWith(nq)) sc = 100
+        else if (lower.includes(lq) || nn.includes(nq)) sc = 60
+        if (sc < 0) continue
+        sc -= Math.min(24, item.name.length) * 0.3
+      } else {
+        if (!nqAscii) continue
+        if (item.pyInit.startsWith(nqAscii)) sc = 105
+        else if (item.pyFull.startsWith(nqAscii)) sc = 100
+        else if (item.pyInit.includes(nqAscii)) sc = 80
+        else if (item.pyFull.includes(nqAscii)) sc = 70
+        else if (lower.includes(lq)) sc = 65
+        if (sc < 0) continue
+        sc -= Math.min(24, item.name.length) * 0.25
+      }
       if (item.year) sc += 1
       out.push({ ...item, score: sc })
     }
@@ -186,6 +253,7 @@ export function TvSearch(): JSX.Element {
     }
     setLoading(true)
     setError('')
+    setSourceFilter('all')
     const streamId = `${Date.now()}-${Math.random()}`
     const off = window.api.onSearchChunk((sid, list) => {
       if (alive && sid === streamId) setItems(list)
@@ -209,19 +277,47 @@ export function TvSearch(): JSX.Element {
   }, [wd])
 
   useEffect(() => {
-    if (!items.length) return
+    if (!items.length || resultFocusRef.current === wd) return
     const t = window.setTimeout(() => {
-      const first = resultRef.current?.querySelector<HTMLElement>('[data-tv-focus]')
-      first?.focus()
-    }, 160)
+      if (resultFocusRef.current === wd) return
+      const first =
+        resultRef.current?.querySelector<HTMLElement>('.tv-poster-card[data-tv-focus]') ??
+        resultRef.current?.querySelector<HTMLElement>('[data-tv-focus]')
+      if (first) {
+        resultFocusRef.current = wd
+        first.focus({ preventScroll: true })
+        first.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' })
+      }
+    }, 180)
     return () => window.clearTimeout(t)
+  }, [items, wd])
+
+  const sourceCounts = useMemo(() => {
+    const map = new Map<string, number>()
+    for (const b of items) {
+      const seen = new Set<string>()
+      for (const s of b.items) {
+        const name = s.siteName || s.siteId
+        if (!name || seen.has(name)) continue
+        seen.add(name)
+        map.set(name, (map.get(name) ?? 0) + 1)
+      }
+    }
+    return Array.from(map.entries()).sort((a, b) => b[1] - a[1]).slice(0, 4)
   }, [items])
+
+  const filteredItems = useMemo(() => {
+    if (sourceFilter === 'all') return items
+    return items.filter((b) => b.items.some((s) => (s.siteName || s.siteId) === sourceFilter))
+  }, [items, sourceFilter])
 
   const submit = (q = draft): void => {
     const text = q.trim()
     if (!text) return
     setDraft(text)
     setVoiceTip('')
+    setDockOpen(false)
+    padRef.current = null
     setRecent((prev) => {
       const next = [text, ...prev.filter((x) => x !== text)].slice(0, RECENT_MAX)
       writeRecent(next)
@@ -239,10 +335,22 @@ export function TvSearch(): JSX.Element {
     setRecent([])
   }
 
+  const reopenDock = (): void => {
+    setDockOpen(true)
+    window.setTimeout(() => inputRef.current?.focus({ preventScroll: true }), 60)
+  }
+
   const pressKey = (k: string): void => {
     padRef.current = null
     setVoiceTip('')
-    setDraft((v) => (v.length < 40 ? v + k : v))
+    const ch = /^[A-Z]$/.test(k) ? k.toLowerCase() : k
+    setDraft((v) => (v.length < 40 ? v + ch : v))
+  }
+
+  const appendSpace = (): void => {
+    padRef.current = null
+    setVoiceTip('')
+    setDraft((v) => (v.length && !v.endsWith(' ') && v.length < 40 ? `${v} ` : v))
   }
 
   const backspace = (): void => {
@@ -257,7 +365,7 @@ export function TvSearch(): JSX.Element {
     setDraft('')
   }
 
-  /** 九宫格拼音键：同一个键 1.5 秒内连按切换字母（2 → A → B → C），0 为空格 */
+  /** 九宫格拼音键：同一个键 1.5 秒内连按切换字母（2 → A → B → C），方便拼出完整拼音 */
   const pressT9 = (key: string): void => {
     setVoiceTip('')
     const letters = key === '0' ? ' ' : T9_LETTERS[key] ?? ''
@@ -314,247 +422,328 @@ export function TvSearch(): JSX.Element {
     )
   }
 
+  const showDock = !wd || dockOpen
+
   return (
     <div className="tv-page tv-search-page">
-      <div className="tv-page-head">
-        <div>
-          <span className="tv-eyebrow">聚合搜索</span>
-          <h1>找片</h1>
-        </div>
-        <div className="tv-search-anchor">
-          <div className="tv-search-box">
-            <Icon name="search" size={22} />
-            <input
-              ref={inputRef}
-              data-tv-focus
-              data-tv-default="1"
-              value={draft}
-              placeholder="输入片名，回车搜索"
-              onChange={(e) => {
-                setDraft(e.target.value)
-                setVoiceTip('')
-              }}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') submit()
-              }}
-            />
-            <button
-              type="button"
-              className="tv-btn small tv-voice-btn"
-              data-tv-focus
-              disabled={voiceBusy}
-              onClick={() => void startVoice()}
-            >
-              <Icon name="mic" size={18} />
-              <span>{voiceBusy ? '听取中…' : '语音'}</span>
-            </button>
-            <button type="button" className="tv-btn primary small" data-tv-focus onClick={() => submit()}>
-              搜索
-            </button>
-          </div>
-          {suggestions.length ? (
-            <section className="tv-suggest-panel" aria-label="搜索补全">
-              <div className="tv-section-head">
-                <span>猜你想搜</span>
-                <small>按确定直接搜索</small>
+      <div className={`tv-search-layout${showDock ? '' : ' dock-closed'}`}>
+        {showDock ? (
+          <aside className="tv-search-dock" aria-label="搜索与小键盘">
+            <div className="tv-dock-searchbar">
+              <Icon name="search" size={19} />
+              <input
+                ref={inputRef}
+                data-tv-focus
+                data-tv-default="1"
+                inputMode="none"
+                autoComplete="off"
+                value={draft}
+                placeholder="输入片名 · 语音或小键盘"
+                onChange={(e) => {
+                  setDraft(e.target.value)
+                  setVoiceTip('')
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') submit()
+                }}
+              />
+              <button
+                type="button"
+                className={`tv-dock-voice${voiceBusy ? ' busy' : ''}`}
+                data-tv-focus
+                disabled={voiceBusy}
+                aria-label="语音输入"
+                onClick={() => void startVoice()}
+              >
+                <Icon name="mic" size={19} />
+              </button>
+            </div>
+
+            {voiceTip ? <div className="tv-dock-msg">语音：{voiceTip}</div> : null}
+
+            <div className="tv-dock-hot" aria-label="热门搜索词">
+              {HOT_KEYWORDS.map((k) => (
+                <button key={k} type="button" className="tv-chip" data-tv-focus onClick={() => submit(k)}>
+                  {k}
+                </button>
+              ))}
+            </div>
+
+            <div className="tv-candidate-box">
+              <small>{isLatinDraft && draft.trim() ? '拼音候选词' : '片名候选词'}</small>
+              {suggestions.length ? (
+                <div className="tv-candidate-list">
+                  {suggestions.slice(0, 6).map((s) => (
+                    <button
+                      key={s.name}
+                      type="button"
+                      className="tv-candidate-chip"
+                      data-tv-focus
+                      onClick={() => submit(s.name)}
+                    >
+                      <b>{renderTitle(s.name)}</b>
+                      {s.year ? <em>{s.year}</em> : null}
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <span className="tv-candidate-empty">
+                  {draft.trim() ? '没有匹配候选，直接点搜索试试' : '输入拼音或片名后，这里会出现补全候选'}
+                </span>
+              )}
+            </div>
+
+            <div className="tv-dock-tabs">
+              <span>键盘</span>
+              <button
+                type="button"
+                className={padMode === 't9' ? 'active' : ''}
+                data-tv-focus
+                onClick={() => changePad('t9')}
+              >
+                拼音
+              </button>
+              <button
+                type="button"
+                className={padMode === 'qwerty' ? 'active' : ''}
+                data-tv-focus
+                onClick={() => changePad('qwerty')}
+              >
+                字母
+              </button>
+              <button
+                type="button"
+                className={padMode === 'num' ? 'active' : ''}
+                data-tv-focus
+                onClick={() => changePad('num')}
+              >
+                123
+              </button>
+            </div>
+
+            <div className="tv-dock-pad">
+              {padMode === 't9' ? (
+                <div className="tv-dock-grid three">
+                  {T9_KEYS.map((k) => (
+                    <button
+                      key={k.key}
+                      type="button"
+                      className="tv-dock-key t9-key"
+                      data-tv-focus
+                      onClick={() => pressT9(k.key)}
+                    >
+                      <b>{k.key}</b>
+                      <span>{k.letters}</span>
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+
+              {padMode === 'num' ? (
+                <div className="tv-dock-grid three">
+                  {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((k) => (
+                    <button
+                      key={k}
+                      type="button"
+                      className="tv-dock-key num-key"
+                      data-tv-focus
+                      onClick={() => pressNum(k)}
+                    >
+                      {k}
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+
+              {padMode === 'qwerty' ? (
+                <div className="tv-dock-grid ten">
+                  {KEYS.map((k) => (
+                    <button key={k} type="button" className="tv-dock-key" data-tv-focus onClick={() => pressKey(k)}>
+                      {k}
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+
+              <div className="tv-dock-actions">
+                {padMode === 't9' ? (
+                  <button type="button" className="tv-dock-key action" data-tv-focus onClick={() => pressT9('0')}>
+                    空格
+                  </button>
+                ) : null}
+                {padMode === 'num' ? (
+                  <button type="button" className="tv-dock-key action" data-tv-focus onClick={() => pressNum('0')}>
+                    0
+                  </button>
+                ) : null}
+                {padMode === 'qwerty' ? (
+                  <button type="button" className="tv-dock-key action" data-tv-focus onClick={appendSpace}>
+                    空格
+                  </button>
+                ) : null}
+                <button type="button" className="tv-dock-key action" data-tv-focus onClick={backspace}>
+                  退格
+                </button>
+                <button type="button" className="tv-dock-key action" data-tv-focus onClick={clearDraft}>
+                  清空
+                </button>
+                <button type="button" className="tv-dock-key action accent" data-tv-focus onClick={() => submit()}>
+                  搜索
+                </button>
               </div>
-              <div className="tv-suggest-list">
-                {suggestions.map((s) => (
+            </div>
+          </aside>
+        ) : null}
+
+        <main className="tv-search-main">
+          {wd ? (
+            <div ref={resultRef} className="tv-results">
+              <div className="tv-results-top">
+                <div>
+                  <h1>“{wd}”的结果</h1>
+                  <p>
+                    {loading
+                      ? `正在搜索已启用的订阅影视源 · 已命中 ${items.length} 部`
+                      : `共 ${items.length} 部 · ${sourceCounts.length} 个来源`}
+                  </p>
+                </div>
+                <div className="tv-result-meta">
+                  <span className="tv-result-pill active">订阅源搜索</span>
+                  <span className="tv-result-pill">{loading ? `搜索中 · ${items.length} 项` : `已完成 · ${items.length} 项`}</span>
+                  {showDock ? (
+                    <button type="button" className="tv-result-pill clickable" data-tv-focus onClick={() => setDockOpen(false)}>
+                      收起搜索框
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+
+              <div className="tv-source-row">
+                <button
+                  type="button"
+                  className={`tv-source-chip${sourceFilter === 'all' ? ' active' : ''}`}
+                  data-tv-focus
+                  onClick={() => setSourceFilter('all')}
+                >
+                  全部 <em>{items.length}</em>
+                </button>
+                {sourceCounts.map(([name, count]) => (
                   <button
-                    key={s.name}
+                    key={name}
                     type="button"
-                    className="tv-suggest-item"
+                    className={`tv-source-chip${sourceFilter === name ? ' active' : ''}`}
                     data-tv-focus
-                    onClick={() => submit(s.name)}
+                    onClick={() => setSourceFilter(name)}
                   >
-                    <Icon name="search" size={16} />
-                    <b>{renderTitle(s.name)}</b>
-                    {s.year ? <small>{s.year}</small> : null}
+                    {name} <em>{count}</em>
                   </button>
                 ))}
               </div>
-            </section>
-          ) : null}
-        </div>
+
+              <div className="tv-results-status">
+                搜索 · {loading ? '正在汇总各订阅源' : '已完成'} · {filteredItems.length} 个命中
+              </div>
+
+              {error ? <div className="tv-notice error">搜索失败：{error}</div> : null}
+              {!loading && !filteredItems.length && !error ? (
+                <div className="tv-hint">没搜到，换个片名或拼音试试，或检查设置里的订阅源。</div>
+              ) : null}
+
+              <div className="tv-poster-grid tv-result-grid">
+                {filteredItems.map((b) => {
+                  const first = b.items[0]
+                  return (
+                    <button
+                      key={`${first.siteId}-${first.vodId}`}
+                      type="button"
+                      className="tv-poster-card"
+                      data-tv-focus
+                      onClick={() =>
+                        navigate(`/detail/${encodeURIComponent(first.siteId)}/${encodeURIComponent(first.vodId)}`, { state: first })
+                      }
+                    >
+                      <span className="tv-poster-pic">
+                        {b.pic ? <img src={b.pic} alt="" loading="lazy" /> : <span>{b.name.slice(0, 2)}</span>}
+                        {b.items.length > 1 ? <em>{b.items.length} 源</em> : null}
+                        <i className="tv-poster-src">{first.siteName || first.siteId}</i>
+                      </span>
+                      <b>{b.name}</b>
+                      <small>{[b.remarks, b.year].filter(Boolean).join(' · ') || first.typeName || `${b.items.length} 条线路`}</small>
+                    </button>
+                  )
+                })}
+                {loading && !filteredItems.length
+                  ? Array.from({ length: 10 }, (_, i) => (
+                      <div className="tv-poster-card skeleton" key={i}>
+                        <span className="tv-poster-pic" />
+                        <span className="tv-skel-line" />
+                      </div>
+                    ))
+                  : null}
+              </div>
+            </div>
+          ) : (
+            <div className="tv-explore">
+              <div className="tv-explore-head">
+                <div>
+                  <h1>探索与搜索</h1>
+                  <p>输入关键词，搜索已启用的订阅影视源</p>
+                </div>
+                <div className="tv-result-meta">
+                  <span className="tv-result-pill active">订阅源搜索</span>
+                  <span className="tv-result-pill">共 {pool.length} 个片名</span>
+                </div>
+              </div>
+
+              <div className="tv-explore-section-head">
+                <h2>最近搜索</h2>
+                {recent.length ? (
+                  <button type="button" className="tv-btn small tv-clear-btn" data-tv-focus onClick={clearRecent}>
+                    清除记录
+                  </button>
+                ) : null}
+              </div>
+              <div className="tv-recent-row">
+                {recent.length ? (
+                  recent.map((q) => (
+                    <button key={q} type="button" className="tv-chip" data-tv-focus onClick={() => submit(q)}>
+                      {q}
+                    </button>
+                  ))
+                ) : (
+                  <span className="tv-candidate-empty">还没有搜索记录</span>
+                )}
+              </div>
+
+              <div className="tv-explore-section-head">
+                <h2>热门推荐</h2>
+                <span>热门剧集与电影，确认即搜</span>
+              </div>
+              <div className="tv-hot-grid">
+                {HOT_PICKS.map((h, i) => (
+                  <button key={h.name} type="button" className="tv-hot-item" data-tv-focus onClick={() => submit(h.name)}>
+                    <span className="tv-hot-rank">{String(i + 1).padStart(2, '0')}</span>
+                    <span className="tv-hot-body">
+                      <b>{h.name}</b>
+                      <small>
+                        {h.year} · {h.kind}
+                      </small>
+                    </span>
+                    <Icon name="chevron-right" size={18} />
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </main>
       </div>
 
-      {voiceTip ? <div className="tv-notice error">语音输入：{voiceTip}</div> : null}
-
-      {recent.length ? (
-        <div className="tv-search-recent">
-          <div className="tv-section-head">
-            <span>搜索历史</span>
-            <button type="button" className="tv-link" data-tv-focus onClick={clearRecent}>
-              清空
-            </button>
-          </div>
-          <div className="tv-chip-row">
-            {recent.map((q) => (
-              <button key={q} type="button" className="tv-chip" data-tv-focus onClick={() => submit(q)}>
-                {q}
-              </button>
-            ))}
-          </div>
-        </div>
+      {wd && !showDock ? (
+        <button type="button" className="tv-dock-reopen" data-tv-focus onClick={reopenDock}>
+          <Icon name="chevron-left" size={15} />
+          展开搜索框
+        </button>
       ) : null}
-
-      <section className="tv-search-keyboard" aria-label="屏幕小键盘">
-        <div className="tv-section-head">
-          <span>屏幕小键盘</span>
-          <small>
-            {padMode === 'qwerty'
-              ? '方向键选键，OK 输入'
-              : padMode === 't9'
-                ? '同键连按切字母：2 → A → B → C，0 为空格'
-                : '九宫格数字键'}
-          </small>
-        </div>
-        <div className="tv-pad-tabs">
-          <button
-            type="button"
-            className={`tv-chip${padMode === 'qwerty' ? ' active' : ''}`}
-            data-tv-focus
-            onClick={() => changePad('qwerty')}
-          >
-            遥控全键盘
-          </button>
-          <button
-            type="button"
-            className={`tv-chip${padMode === 't9' ? ' active' : ''}`}
-            data-tv-focus
-            onClick={() => changePad('t9')}
-          >
-            拼音九宫格
-          </button>
-          <button
-            type="button"
-            className={`tv-chip${padMode === 'num' ? ' active' : ''}`}
-            data-tv-focus
-            onClick={() => changePad('num')}
-          >
-            数字九宫格
-          </button>
-        </div>
-
-        {padMode === 'qwerty' ? (
-          <div className="tv-key-grid">
-            {KEYS.map((k) => (
-              <button key={k} type="button" className="tv-key" data-tv-focus onClick={() => pressKey(k)}>
-                {k}
-              </button>
-            ))}
-            <button type="button" className="tv-key wide" data-tv-focus onClick={backspace}>
-              退格
-            </button>
-            <button type="button" className="tv-key wide" data-tv-focus onClick={clearDraft}>
-              清空
-            </button>
-            <button type="button" className="tv-key wide accent" data-tv-focus onClick={() => submit()}>
-              搜索
-            </button>
-          </div>
-        ) : null}
-
-        {padMode === 't9' ? (
-          <div className="tv-nine-grid tv-t9-grid">
-            {T9_KEYS.map((k) => (
-              <button
-                key={k.key}
-                type="button"
-                className="tv-key nine-key t9-key"
-                data-tv-focus
-                onClick={() => pressT9(k.key)}
-              >
-                <b>{k.key}</b>
-                <span>{k.letters}</span>
-              </button>
-            ))}
-            <button type="button" className="tv-key nine-key" data-tv-focus onClick={backspace}>
-              退格
-            </button>
-            <button type="button" className="tv-key nine-key t9-key" data-tv-focus onClick={() => pressT9('0')}>
-              <b>0</b>
-              <span>空格</span>
-            </button>
-            <button type="button" className="tv-key nine-key" data-tv-focus onClick={clearDraft}>
-              清空
-            </button>
-            <button type="button" className="tv-key nine-key accent span-3" data-tv-focus onClick={() => submit()}>
-              搜索
-            </button>
-          </div>
-        ) : null}
-
-        {padMode === 'num' ? (
-          <div className="tv-nine-grid tv-num-grid">
-            {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((k) => (
-              <button key={k} type="button" className="tv-key nine-key num-key" data-tv-focus onClick={() => pressNum(k)}>
-                {k}
-              </button>
-            ))}
-            <button type="button" className="tv-key nine-key" data-tv-focus onClick={clearDraft}>
-              清空
-            </button>
-            <button type="button" className="tv-key nine-key num-key" data-tv-focus onClick={() => pressNum('0')}>
-              0
-            </button>
-            <button type="button" className="tv-key nine-key" data-tv-focus onClick={backspace}>
-              退格
-            </button>
-            <button type="button" className="tv-key nine-key accent span-3" data-tv-focus onClick={() => submit()}>
-              搜索
-            </button>
-          </div>
-        ) : null}
-      </section>
-
-      {error ? <div className="tv-notice error">搜索失败：{error}</div> : null}
-
-      <section className="tv-results" ref={resultRef}>
-        <div className="tv-section-head">
-          <span>
-            {!wd
-              ? '搜索结果'
-              : loading && !items.length
-                ? `正在搜索「${wd}」…`
-                : items.length
-                  ? `「${wd}」· ${items.length} 部`
-                  : `「${wd}」没搜到`}
-          </span>
-          {loading && items.length ? <small>还在搜其他站点…</small> : null}
-        </div>
-        {!wd ? <div className="tv-hint">在顶部输入片名，或用下面的小键盘输入后点「搜索」。</div> : null}
-        {!loading && wd && !items.length && !error ? <div className="tv-hint">没搜到，换个片名试试，或检查设置里的订阅源。</div> : null}
-        <div className="tv-poster-grid">
-          {items.map((b) => {
-            const first = b.items[0]
-            return (
-              <button
-                key={`${first.siteId}-${first.vodId}`}
-                type="button"
-                className="tv-poster-card"
-                data-tv-focus
-                onClick={() => navigate(`/detail/${encodeURIComponent(first.siteId)}/${encodeURIComponent(first.vodId)}`, { state: first })}
-              >
-                <span className="tv-poster-pic">
-                  {b.pic ? <img src={b.pic} alt="" loading="lazy" /> : <span>{b.name.slice(0, 2)}</span>}
-                  {b.items.length > 1 ? <em>{b.items.length} 源</em> : null}
-                </span>
-                <b>{b.name}</b>
-                <small>{[b.remarks, b.year].filter(Boolean).join(' · ') || first.typeName || first.siteName}</small>
-              </button>
-            )
-          })}
-          {loading && !items.length
-            ? Array.from({ length: 10 }, (_, i) => (
-                <div className="tv-poster-card skeleton" key={i}>
-                  <span className="tv-poster-pic" />
-                  <span className="tv-skel-line" />
-                </div>
-              ))
-            : null}
-        </div>
-      </section>
     </div>
   )
 }
