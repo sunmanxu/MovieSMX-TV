@@ -4336,10 +4336,10 @@ html[data-layout='tablet'] .frost-band {
   display: block;
 }
 
-/* 漫威 / DC：磨砂带向下加长覆盖「电影 / 剧集 + 排序」子筛选栏 */
-.app-main:has(.page-cat.is-ip) ~ .frost-band {
-  height: calc(var(--mx-topbar-h) + var(--cat-bar-h, 52px) + var(--ip-bar-h, 0px));
-}
+/* 漫威 / DC：磨砂带只覆盖顶栏与分类栏。
+ * 子筛选栏 .ip-bar 位于 .app-content（带 mask，形成独立层叠上下文）内部，
+ * 若把磨砂带向下加长到盖住 .ip-bar，backdrop-filter 会把工具条自身文字也糊掉（默认深色主题下发灰）。
+ * .ip-bar 自带实底，滚动时由它自己遮住下方正文即可。 */
 
 .page-cat.is-ip .ip-bar {
   background: transparent !important;
@@ -6572,9 +6572,10 @@ html.ultra-lite .today-dock .today-resume-card {
   flex-direction: column;
   gap: 8px;
   padding: 4px 0 8px;
-  background: rgba(8, 10, 14, 0.96) !important;
-  -webkit-backdrop-filter: blur(18px) saturate(1.15);
-  backdrop-filter: blur(18px) saturate(1.15);
+  /* 实底：磨砂带不再覆盖 .ip-bar，若用半透明底会让下方滚动的正文透出来形成重影 */
+  background: var(--bg, #0b0d10) !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
   box-shadow: 0 1px 0 rgba(255, 255, 255, 0.05) !important;
 }
 
