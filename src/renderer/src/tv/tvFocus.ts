@@ -52,7 +52,8 @@ function moveFocus(dir: 'left' | 'right' | 'up' | 'down'): boolean {
     const aligned = horizontal
       ? Math.abs(dy) < Math.max(a.h, b.h) * 0.55
       : Math.abs(dx) < Math.max(a.w, b.w) * 0.55
-    const score = primary + secondary * (aligned ? 0.12 : 2.6)
+    // 同一行/同一列优先；横向跨行时罚分更重，避免输入框右边跳到顶部导航
+    const score = primary + secondary * (aligned ? 0.12 : horizontal ? 4.5 : 2.6)
     if (score < bestScore) {
       bestScore = score
       best = el
@@ -86,7 +87,16 @@ export function useTvRemote(): void {
       if (document.querySelector('.player-page')) return
       const target = e.target as HTMLElement | null
       if (target && /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)) {
-        if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') return
+        if (target.tagName === 'INPUT' && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+          // 光标还能在输入框里移动时先移光标；到行首/行尾再按左右键才把焦点移到旁边的按钮
+          const input = target as HTMLInputElement
+          const pos = input.selectionStart ?? 0
+          const end = input.selectionEnd ?? pos
+          if (e.key === 'ArrowLeft' && pos > 0) return
+          if (e.key === 'ArrowRight' && end < input.value.length) return
+        } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+          return
+        }
       }
       if (e.key === 'Escape') {
         const fn = (window as unknown as { __mxBack?: () => string }).__mxBack

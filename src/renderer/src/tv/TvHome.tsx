@@ -94,7 +94,7 @@ export function TvHome(): JSX.Element {
   const [heroIdx, setHeroIdx] = useState(0)
   const [backdrop, setBackdrop] = useState('')
   const [heroBgBad, setHeroBgBad] = useState(false)
-  const backdropTried = useRef(new Set<string>())
+  const backdropCache = useRef(new Map<string, string>())
 
   useEffect(() => {
     let alive = true
@@ -162,21 +162,40 @@ export function TvHome(): JSX.Element {
     setHeroBgBad(false)
     setBackdrop('')
     if (!hero) return
-    const key = `${hero.name}|${hero.year ?? ''}`
-    if (backdropTried.current.has(key)) return
-    backdropTried.current.add(key)
     let alive = true
     const api = (window.api.meta as unknown as { backdrop?: (n: string, y: string) => Promise<{ url: string } | null> }).backdrop
     if (!api) return
-    void api(hero.name, hero.year ?? '')
-      .then((res) => {
-        if (alive && res?.url) setBackdrop(res.url)
-      })
-      .catch(() => undefined)
+    const keyOf = (v: Vod): string => `${v.name}|${v.year ?? ''}`
+    const key = keyOf(hero)
+    const cached = backdropCache.current.get(key)
+    if (cached) {
+      setBackdrop(cached)
+    } else {
+      void api(hero.name, hero.year ?? '')
+        .then((res) => {
+          if (res?.url) {
+            backdropCache.current.set(key, res.url)
+            if (alive) setBackdrop(res.url)
+          }
+        })
+        .catch(() => undefined)
+    }
+    // 预取下一部 Hero 的横版底图，轮播切过去时直接命中缓存，不闪竖版海报
+    const next = heroItems[(heroIdx + 1) % Math.max(1, heroItems.length)]
+    if (next && next !== hero) {
+      const nk = keyOf(next)
+      if (!backdropCache.current.has(nk)) {
+        void api(next.name, next.year ?? '')
+          .then((res) => {
+            if (res?.url) backdropCache.current.set(nk, res.url)
+          })
+          .catch(() => undefined)
+      }
+    }
     return () => {
       alive = false
     }
-  }, [hero])
+  }, [hero, heroIdx, heroItems])
 
   useEffect(() => {
     focusFirstTv()

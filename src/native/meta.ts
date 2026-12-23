@@ -237,15 +237,32 @@ function tmdbKey(): string {
   return String(getSettings().tmdbKey ?? '').trim()
 }
 
+function isTmdbBearer(key: string): boolean {
+  // TMDB v4 API Read Access Token（JWT）；旧的 v3 API Key 是 32 位十六进制
+  return key.includes('.') && key.split('.').length === 3
+}
+
 async function tmdbGet(path: string): Promise<any> {
   const key = tmdbKey()
   if (!key) return null
+  const bearer = isTmdbBearer(key)
   const sep = path.includes('?') ? '&' : '?'
-  const txt = await httpText(`https://api.themoviedb.org/3${path}${sep}api_key=${encodeURIComponent(key)}&language=zh-CN`, {
-    timeout: 6000,
-    headers: { Accept: 'application/json' }
-  })
-  return JSON.parse(txt)
+  const query = bearer
+    ? `${path}${sep}language=zh-CN`
+    : `${path}${sep}api_key=${encodeURIComponent(key)}&language=zh-CN`
+  const headers: Record<string, string> = { Accept: 'application/json' }
+  if (bearer) headers.Authorization = `Bearer ${key}`
+  // 与 MarcoMovie 一样：官方域名不通时尝试 api.tmdb.org 备用域名
+  let lastErr: unknown = null
+  for (const base of ['https://api.themoviedb.org/3', 'https://api.tmdb.org/3']) {
+    try {
+      const txt = await httpText(`${base}${query}`, { timeout: 6000, headers })
+      return JSON.parse(txt)
+    } catch (err) {
+      lastErr = err
+    }
+  }
+  throw lastErr
 }
 
 /* ------------------------------------------------------- 首页/详情横版背景图 */
@@ -457,13 +474,19 @@ async function tmdbBackdropCandidates(name: string, year: string): Promise<Backd
   const overview = String(top.overview ?? '')
   if (top.id && top.media_type) {
     try {
-      const images = await tmdbGet(`/${top.media_type}/${top.id}/images`)
+      // 只优先取中文/英文/无文字横图，再按分辨率与画幅评分（参考 MarcoMovie 的取图方式）
+      const images = await tmdbGet(`/${top.media_type}/${top.id}/images?include_image_language=zh,en,null`)
       const backs: any[] = Array.isArray(images?.backdrops) ? images.backdrops : []
       const ranked = backs
-        .map((b) => ({ b, sc: cropScore(Number(b.width ?? 0), Number(b.height ?? 0)) }))
+        .map((b) => {
+          const lang = String(b?.iso_639_1 ?? '').toLowerCase()
+          const langBonus = lang.startsWith('zh') ? 10 : lang === 'en' ? 2 : 0
+          const voteBonus = Math.min(8, Math.log10(Number(b?.vote_average ?? 0) * 10 + 1) * 3)
+          return { b, sc: cropScore(Number(b.width ?? 0), Number(b.height ?? 0)) + langBonus + voteBonus }
+        })
         .filter((x) => x.sc > -900 && x.b?.file_path)
         .sort((a, b) => b.sc - a.sc)
-      for (const x of ranked.slice(0, 4)) {
+      for (const x of ranked.slice(0, 6)) {
         out.push({
           url: `https://image.tmdb.org/t/p/original${x.b.file_path}`,
           referer: 'https://www.themoviedb.org/',
@@ -477,7 +500,7 @@ async function tmdbBackdropCandidates(name: string, year: string): Promise<Backd
   }
   if (!out.length && top.backdrop_path) {
     out.push({
-      url: `https://image.tmdb.org/t/p/w1280${top.backdrop_path}`,
+      url: `https://image.tmdb.org/t/p/original${top.backdrop_path}`,
       referer: 'https://www.themoviedb.org/',
       score: 60,
       overview
@@ -494,35 +517,39 @@ async function doubanBackdropCandidates(name: string, year: string): Promise<Bac
   for (const cand of cands.slice(0, 2)) {
     const py = yearOf(cand.year)
     if (wy && py && Math.abs(py - wy) > 2) continue
-    try {
-      const data = await quickDoubanJson(
-        `https://m.douban.com/rexxar/api/v2/movie/${cand.id}/photos?start=0&count=40&type=S&for_mobile=1`,
-        `https://m.douban.com/movie/subject/${cand.id}/`
-      )
-      const photos: any[] = Array.isArray(data?.photos) ? data.photos : []
-      const local: BackdropCandidate[] = []
-      for (const p of photos) {
-        const img = p?.image?.large ?? p?.image?.normal ?? p?.image?.raw
-        const w = Number(img?.width ?? 0)
-        const h = Number(img?.height ?? 0)
-        const url = cleanHttpUrl(img?.url)
-        if (!url || seen.has(url)) continue
-        const sc = cropScore(w, h)
-        if (sc < -900 || w < 640) continue
-        seen.add(url)
-        const likes = Number(p?.likers_count ?? 0) + Number(p?.comments_count ?? 0)
-        local.push({
-          url,
-          referer: 'https://movie.douban.com/',
-          score: 60 + sc + Math.min(12, Math.log10(likes + 1) * 4)
-        })
+    const kinds = cand.isTv ? ['tv', 'movie'] : ['movie']
+    for (const kind of kinds) {
+      try {
+        const data = await quickDoubanJson(
+          `https://m.douban.com/rexxar/api/v2/${kind}/${cand.id}/photos?start=0&count=40&type=S&for_mobile=1`,
+          `https://m.douban.com/${kind}/subject/${cand.id}/`
+        )
+        const photos: any[] = Array.isArray(data?.photos) ? data.photos : []
+        const local: BackdropCandidate[] = []
+        for (const p of photos) {
+          const img = p?.image?.large ?? p?.image?.normal ?? p?.image?.raw
+          const w = Number(img?.width ?? 0)
+          const h = Number(img?.height ?? 0)
+          const url = cleanHttpUrl(img?.url)
+          if (!url || seen.has(url)) continue
+          const sc = cropScore(w, h)
+          if (sc < -900 || w < 640) continue
+          seen.add(url)
+          const likes = Number(p?.likers_count ?? 0) + Number(p?.comments_count ?? 0)
+          local.push({
+            url,
+            referer: 'https://movie.douban.com/',
+            score: 60 + sc + Math.min(12, Math.log10(likes + 1) * 4)
+          })
+        }
+        local.sort((a, b) => b.score - a.score)
+        out.push(...local.slice(0, 4))
+        if (out.length >= 4) break
+      } catch {
+        /* 换下一个条目 / 下一个接口 */
       }
-      local.sort((a, b) => b.score - a.score)
-      out.push(...local.slice(0, 4))
-      if (out.length >= 4) break
-    } catch {
-      /* 换下一个条目 */
     }
+    if (out.length >= 4) break
   }
   return out
 }
