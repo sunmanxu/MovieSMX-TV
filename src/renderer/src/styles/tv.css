@@ -162,15 +162,15 @@ html.tv-mode button:disabled {
 
 .tv-hero-bg {
   position: absolute;
-  inset: -8% -2% -8% -2%;
+  inset: 0;
   background-size: cover;
   background-position: center 22%;
-  filter: blur(2px) saturate(1.06) brightness(0.72);
-  transform: scale(1.02);
+  filter: saturate(1.04) brightness(0.92);
 }
 
 .tv-hero-bg.fallback {
   background: linear-gradient(130deg, #172235 0%, #0b0e14 58%, #1a1325 100%);
+  filter: none;
 }
 
 .tv-hero-probe {
@@ -184,9 +184,9 @@ html.tv-mode button:disabled {
   position: absolute;
   inset: 0;
   background:
-    linear-gradient(90deg, rgba(5, 7, 11, 0.94) 0%, rgba(5, 7, 11, 0.68) 38%, rgba(5, 7, 11, 0.08) 76%),
-    linear-gradient(0deg, #07090d 0%, rgba(7, 9, 13, 0.38) 26%, rgba(7, 9, 13, 0.16) 100%),
-    linear-gradient(180deg, rgba(5, 7, 11, 0.86) 0%, transparent 30%);
+    linear-gradient(90deg, rgba(5, 7, 11, 0.9) 0%, rgba(5, 7, 11, 0.62) 38%, rgba(5, 7, 11, 0.06) 76%),
+    linear-gradient(0deg, #07090d 0%, rgba(7, 9, 13, 0.32) 26%, rgba(7, 9, 13, 0.12) 100%),
+    linear-gradient(180deg, rgba(5, 7, 11, 0.74) 0%, transparent 30%);
 }
 
 .tv-hero-content {

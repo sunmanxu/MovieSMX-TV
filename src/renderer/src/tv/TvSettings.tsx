@@ -11,11 +11,16 @@ export function TvSettings(): JSX.Element {
   const [url, setUrl] = useState('')
   const [name, setName] = useState('')
   const [busy, setBusy] = useState(false)
+  const [tmdbKey, setTmdbKey] = useState(settings.tmdbKey ?? '')
 
   useEffect(() => {
     void loadSubs()
     focusFirstTv()
   }, [])
+
+  useEffect(() => {
+    setTmdbKey(settings.tmdbKey ?? '')
+  }, [settings.tmdbKey])
 
   const submit = async (): Promise<void> => {
     const u = url.trim()
@@ -79,6 +84,44 @@ export function TvSettings(): JSX.Element {
             onClick={() => updateSettings({ autoNext: !settings.autoNext })}
           >
             {settings.autoNext ? '已开启' : '已关闭'}
+          </button>
+        </div>
+      </section>
+
+      <section className="tv-settings-section">
+        <div className="tv-section-head">
+          <span>首页高清背景</span>
+          <small>与 MarcoMovie 同源：TMDB 原图</small>
+        </div>
+        <div className="tv-setting-row">
+          <div>
+            <b>TMDB API Key</b>
+            <small>填写后首页 Hero 背景优先取 TMDB 原图（1920 起步，最高 4K）；不填则退回豆瓣/百度等来源。</small>
+          </div>
+        </div>
+        <div className="tv-sub-add">
+          <input
+            data-tv-focus
+            value={tmdbKey}
+            placeholder="粘贴 TMDB v3 API Key 或 v4 Read Access Token"
+            onChange={(e) => setTmdbKey(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                updateSettings({ tmdbKey: tmdbKey.trim() })
+                toast(tmdbKey.trim() ? 'TMDB Key 已保存，旧背景缓存会自动重新获取' : '已清空 TMDB Key')
+              }
+            }}
+          />
+          <button
+            type="button"
+            className="tv-btn primary small"
+            data-tv-focus
+            onClick={() => {
+              updateSettings({ tmdbKey: tmdbKey.trim() })
+              toast(tmdbKey.trim() ? 'TMDB Key 已保存，旧背景缓存会自动重新获取' : '已清空 TMDB Key')
+            }}
+          >
+            保存
           </button>
         </div>
       </section>
