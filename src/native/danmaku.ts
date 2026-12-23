@@ -16,8 +16,8 @@
 
 import type { DanmakuHit, DanmakuItem, DanmakuResult } from '@shared/types'
 import { fetchDandanByTitle, fetchDandanFromAnime, searchDandanHits } from './dandan'
+import { localDanmakuBase } from './localPorts'
 
-const LOCAL_BASE = 'http://127.0.0.1:9421/87654321'
 const LAN_BASE = 'http://192.168.31.144:9322'
 const BASE_KEY = 'smx.danmaku.base'
 const BASES_KEY = 'smx.danmaku.bases'
@@ -85,12 +85,12 @@ function candidates(): string[] {
   }
   const list: string[] = []
   if (lastGood) list.push(lastGood)
-  for (const b of [LOCAL_BASE, LAN_BASE]) if (!list.includes(b)) list.push(b)
+  for (const b of [localDanmakuBase(), LAN_BASE]) if (!list.includes(b)) list.push(b)
   return list
 }
 
 export function danmakuBase(): string {
-  return bases[0] || lastGood || LOCAL_BASE
+  return bases[0] || lastGood || localDanmakuBase()
 }
 
 export function danmakuBases(): string[] {

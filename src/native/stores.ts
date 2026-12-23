@@ -1,4 +1,5 @@
 import type { AppSettings, FavoriteItem, FollowItem, HistoryItem, Subscription } from '@shared/types'
+import { App as CapApp } from '@capacitor/app'
 import { JsonFile, dataDirPath } from './store'
 import { APP_VERSION } from './version'
 
@@ -83,8 +84,17 @@ export function setSettings(patch: Partial<AppSettings>): AppSettings {
   return next
 }
 
-export async function appInfo(): Promise<{ version: string; userData: string; platform: string }> {
-  return { version: APP_VERSION, userData: await dataDirPath(), platform: 'android' }
+export async function appInfo(): Promise<{ version: string; userData: string; platform: string; edition?: 'unified' | 'tv' }> {
+  let version = APP_VERSION
+  let edition: 'unified' | 'tv' = 'unified'
+  try {
+    const native = await CapApp.getInfo()
+    if (native?.id === 'cn.sunmanxu.moviesmx.tv') edition = 'tv'
+    if (native?.version) version = native.version
+  } catch {
+    /* 浏览器调试没有原生信息，退回统一版信息 */
+  }
+  return { version, userData: await dataDirPath(), platform: 'android', edition }
 }
 
 export function newId(prefix: string): string {

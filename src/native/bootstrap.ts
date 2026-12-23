@@ -12,6 +12,7 @@ import { bootDownloads } from './downloads'
 import { bootNas } from './nas'
 import { setDanmakuBases, setDanmakuOnlyDandan } from './danmaku'
 import { installCrashLogging } from './diagnostics'
+import { localNativePort } from './localPorts'
 
 let booted = false
 
@@ -29,7 +30,7 @@ function warmDanmakuNode(): void {
     n++
     try {
       // 拿不到数据没关系，只要有 HTTP 响应就说明服务已经在监听
-      const res = await fetch('http://127.0.0.1:9421/api/cache/animes', { method: 'GET' })
+      const res = await fetch(`http://127.0.0.1:${localNativePort(9421)}/api/cache/animes`, { method: 'GET' })
       console.log(`[danmu] 内置服务就绪（第 ${n} 次探测，HTTP ${res.status}）`)
       return
     } catch {

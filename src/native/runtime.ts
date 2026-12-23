@@ -2,6 +2,7 @@ import type { Episode, PlayLine, Site, Vod, VodDetail } from '@shared/types'
 import { fetchText, normalizePicUrl, parsePlayUrl, toVod, type RawVod } from './cms'
 import { httpBytes, httpPostJson, httpText } from './http'
 import { loadSubRaw } from './subtext'
+import { localRuntimeBase } from './localPorts'
 
 /**
  * 安卓脚本片源运行时：
@@ -9,8 +10,6 @@ import { loadSubRaw } from './subtext'
  * - 控制接口绑定 127.0.0.1:9422（与内置弹幕 9421 分开），不走 child_process / Electron IPC
  * - 下载脚本 / 猫源包与猫源接口请求仍走原生 HTTP（CapacitorHttp）
  */
-
-const RUNTIME_BASE = 'http://127.0.0.1:9422'
 
 function hashText(s: string): string {
   let h = 5381
@@ -37,7 +36,7 @@ async function waitRuntime(): Promise<void> {
   runtimeReady = (async () => {
     for (let i = 0; i < 30; i++) {
       try {
-        const r = await httpText(`${RUNTIME_BASE}/ping`, { timeout: 1200, retries: 0 })
+        const r = await httpText(`${localRuntimeBase()}/ping`, { timeout: 1200, retries: 0 })
         if (r.includes('true')) return
       } catch {
         /* 还在启动 */
@@ -52,7 +51,7 @@ async function waitRuntime(): Promise<void> {
 
 async function callRuntime<T>(route: string, body: unknown, timeout = 36000): Promise<T> {
   await waitRuntime()
-  const res = await httpPostJson<{ ok: boolean; data?: T; error?: string }>(`${RUNTIME_BASE}/${route}`, body, {
+  const res = await httpPostJson<{ ok: boolean; data?: T; error?: string }>(`${localRuntimeBase()}/${route}`, body, {
     timeout
   })
   if (!res || !res.ok) throw new Error(res?.error || '脚本运行时调用失败')

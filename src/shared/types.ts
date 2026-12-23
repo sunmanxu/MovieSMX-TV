@@ -573,6 +573,7 @@ export interface AppInfo {
   version: string
   userData: string
   platform: string
+  edition?: 'unified' | 'tv'
 }
 
 /** 解析出来的可播地址 */

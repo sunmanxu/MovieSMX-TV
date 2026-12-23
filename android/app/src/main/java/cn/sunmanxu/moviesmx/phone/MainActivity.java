@@ -53,6 +53,8 @@ public class MainActivity extends BridgeActivity {
      * 沉浸时统一按 0 推，播放页顶栏自己用 max(--inset-top, 18px) 兜住挖孔。
      */
     private boolean immersive = false;
+    /** TV 独立包：始终隐藏系统栏，避免平板模拟时状态栏压住 TV 顶部导航 */
+    private boolean tvEdition = false;
     /** 点追剧通知进来时要跳的详情页 hash（等 WebView 就绪后再跳） */
     private String pendingFollow = null;
 
@@ -127,6 +129,16 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
+        // TV 版与融合版可同机共存，内置 Node 端口错开，避免 9421/9422 被另一个进程占用
+        if ("cn.sunmanxu.moviesmx.tv".equals(getPackageName())) {
+            try {
+                android.system.Os.setenv("DANMU_API_PORT", "9521", true);
+                android.system.Os.setenv("DANMU_PROXY_PORT", "5521", true);
+                android.system.Os.setenv("MOVIESMX_RUNTIME_PORT", "9522", true);
+            } catch (Throwable t) {
+                android.util.Log.w("MovieSMX", "set TV node ports failed", t);
+            }
+        }
         // 自定义插件要在 super.onCreate 之前注册
         registerPlugin(ShellPlugin.class);
         registerPlugin(UpdatePlugin.class);
@@ -136,10 +148,15 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(MediaPlugin.class);
         registerPlugin(LanPlugin.class);
         super.onCreate(savedInstanceState);
+        tvEdition = "cn.sunmanxu.moviesmx.tv".equals(getPackageName());
         handleFollowIntent(getIntent());
         ShellPlugin.captureFromIntent(this, getIntent());
 
         final WebView web = getBridge().getWebView();
+        if (tvEdition && web != null) {
+            // TV 版遥控点击即播放，允许 WebView 自动播放直播/点播源（无需额外手势）
+            web.getSettings().setMediaPlaybackRequiresUserGesture(false);
+        }
 
         // 看片时别自动息屏
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -314,9 +331,13 @@ public class MainActivity extends BridgeActivity {
                 if (on) {
                     c.setSystemBarsBehavior(
                             WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
-                    // 保留导航栏（手势条），只隐藏状态栏；两种布局 / 横竖屏统一，避免系统手势被吞
-                    c.show(WindowInsetsCompat.Type.navigationBars());
-                    c.hide(WindowInsetsCompat.Type.statusBars());
+                    if (tvEdition) {
+                        c.hide(WindowInsetsCompat.Type.systemBars());
+                    } else {
+                        // 保留导航栏（手势条），只隐藏状态栏；两种布局 / 横竖屏统一，避免系统手势被吞
+                        c.show(WindowInsetsCompat.Type.navigationBars());
+                        c.hide(WindowInsetsCompat.Type.statusBars());
+                    }
                 } else {
                     c.show(WindowInsetsCompat.Type.systemBars());
                     c.setSystemBarsBehavior(WindowInsetsControllerCompat.BEHAVIOR_DEFAULT);
@@ -350,7 +371,11 @@ public class MainActivity extends BridgeActivity {
             c.setAppearanceLightStatusBars(false);
             c.setAppearanceLightNavigationBars(false);
             getWindow().clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
-            if (phoneLandscape) {
+            if (tvEdition) {
+                c.setSystemBarsBehavior(
+                        WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                c.hide(WindowInsetsCompat.Type.systemBars());
+            } else if (phoneLandscape) {
                 c.setSystemBarsBehavior(
                         WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
                 c.show(WindowInsetsCompat.Type.navigationBars());

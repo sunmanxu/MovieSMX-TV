@@ -175,6 +175,7 @@ function ChronCard({ entry, hot, bigPoster }: { entry: ChronEntry; hot?: boolean
     <a
       className={`ipc-card${entry.isTv ? ' is-tv' : ''}${bigPoster ? ' is-big' : ''}`}
       href={direct ? to : `/detail/ipstatic/${encodeURIComponent(v.vodId)}`}
+      data-tv-focus
       aria-busy={busy}
       title={`${v.name}${entry.date ? `（${entry.date}）` : entry.year ? `（${entry.year}）` : ''}`}
       {...press}
