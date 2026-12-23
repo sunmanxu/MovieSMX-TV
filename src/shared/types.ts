@@ -8,6 +8,10 @@ export interface Site {
   /** 接口地址，例：https://xx.com/api.php/provide/vod/ */
   api: string
   enabled: boolean
+  /** 站点类型：不填或 cms = 苹果 CMS JSON 接口；bili = B站适配；m3u = 点播 M3U；catvod/drpy/xbpq = JS 脚本源；catpaw = 猫源服务包 */
+  kind?: 'cms' | 'bili' | 'm3u' | 'catvod' | 'drpy' | 'xbpq' | 'catpaw'
+  /** 第三方站点扩展参数（TVBox 的 ext 原样存成 JSON 字符串） */
+  ext?: string
   /** 上次同步时间 */
   syncedAt?: number
 }
@@ -23,6 +27,8 @@ export interface Subscription {
   live: { name: string; url: string }[]
   syncedAt?: number
   error?: string
+  /** 订阅来源类型：config / single / m3u / catpaw / js */
+  sourceType?: string
 }
 
 /** 站点返回的一条影片 */
@@ -45,6 +51,8 @@ export interface Vod {
   content: string
   score: string
   typeName: string
+  /** 采集站 vod_class 分类/类型拼接串（筛选按它匹配题材） */
+  classes?: string
 }
 
 export interface Episode {
@@ -472,6 +480,10 @@ export interface AppSettings {
   bgPreset?: string
   /** 自定义背景色 #rrggbb（bgPreset=custom 时生效） */
   bgColor?: string
+  /** 用户自行添加并保存的背景色球，最多 5 个 */
+  customBgColors?: string[]
+  /** 用户自行添加并保存的主题色球，最多 5 个 */
+  customAccentColors?: string[]
   /** 内置底图 id，空串表示不用底图 */
   bgImage?: string
   /** 自定义底图（压缩后的 data URL） */
@@ -666,5 +678,6 @@ export const IPC = {
   doubanInterests: 'douban:interests',
   openExternal: 'app:open-external'
 } as const
+
 
 

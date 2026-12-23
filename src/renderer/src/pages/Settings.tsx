@@ -772,7 +772,7 @@ export function Settings(): JSX.Element {
       <section className={secClass('add-sub')}>
         <div className="section-head">
           <h3 className="section-title">添加订阅</h3>
-          <span className="section-more muted">TVBox / 苹果 CMS / 本地 JSON</span>
+          <span className="section-more muted">TVBox / 苹果 CMS / M3U / 猫源 / JS 脚本 / 本地文件</span>
         </div>
         <div className="panel">
           <div className="form-row">
@@ -785,10 +785,10 @@ export function Settings(): JSX.Element {
               />
             </label>
             <label className="field grow">
-              <span className="field-label">订阅地址 / 苹果 CMS 单接口 / 本地路径</span>
+              <span className="field-label">订阅地址 / 苹果 CMS 单接口 / M3U / 猫源 / JS 脚本</span>
               <input
                 value={url}
-                placeholder="TVBox 整包 JSON、苹果 CMS 单接口地址或本地 .json 文件"
+                placeholder="TVBox 整包 JSON、CMS 单接口、M3U、猫源 .js.md5 或 JS 脚本地址"
                 onChange={(e) => setUrl(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') void submit()
@@ -797,6 +797,22 @@ export function Settings(): JSX.Element {
             </label>
             <button type="button" className="btn btn-primary" disabled={busy === 'add'} onClick={() => void submit()}>
               {busy === 'add' ? <span className="spin" /> : <Icon name="plus" size={14} />} 添加
+            </button>
+            <button
+              type="button"
+              className="btn"
+              disabled={busy === 'pick'}
+              title="从手机本地选择订阅文件（TVBox JSON / M3U / 猫源 / JS）"
+              onClick={() => {
+                setBusy('pick')
+                void window.api.subs
+                  .pickFile()
+                  .then(() => loadSubs())
+                  .catch((err) => window.alert(`添加失败：${(err as Error).message}`))
+                  .finally(() => setBusy(''))
+              }}
+            >
+              {busy === 'pick' ? <span className="spin" /> : <Icon name="folder" size={14} />} 本地文件
             </button>
           </div>
         </div>
@@ -839,6 +855,22 @@ export function Settings(): JSX.Element {
                 <div className="sub-main">
                   <div className="sub-name">
                     {sub.name}
+                    {(() => {
+                      const kinds = new Set(sub.sites.map((x) => x.kind ?? 'cms'))
+                      const isCat = sub.sourceType === 'catpaw' || kinds.has('catpaw')
+                      const isM3u = sub.sourceType === 'm3u' || kinds.has('m3u')
+                      const isJs =
+                        sub.sourceType === 'js' ||
+                        /\.js(?:\.md5)?(?:[?#]|$)/i.test(sub.url) ||
+                        ['js', 'drpy', 'catvod', 'xbpq'].some((k) => kinds.has(k as never))
+                      return (
+                        <>
+                          {isCat ? <span className="tag tag-kind">猫源</span> : null}
+                          {isM3u ? <span className="tag tag-kind">M3U</span> : null}
+                          {isJs ? <span className="tag tag-kind">JS</span> : null}
+                        </>
+                      )
+                    })()}
                     <span className="tag">{sub.sites.length} 站点</span>
                     {sub.live.length ? <span className="tag">{sub.live.length} 直播</span> : null}
                     {sub.error ? <span className="tag tag-error">有错误</span> : null}
@@ -848,6 +880,21 @@ export function Settings(): JSX.Element {
                   </div>
                 </div>
                 <div className="sub-actions">
+                  {sub.sourceType === 'catpaw' ? (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      title="在浏览器打开猫源配置页"
+                      onClick={() => {
+                        void window.api.subs
+                          .configUrl(sub.id)
+                          .then((u) => window.api.openExternal(u))
+                          .catch((err) => window.alert(`打开配置失败：${(err as Error).message}`))
+                      }}
+                    >
+                      <Icon name="settings" size={13} /> 配置
+                    </button>
+                  ) : null}
                   <button
                     type="button"
                     className="btn btn-sm"

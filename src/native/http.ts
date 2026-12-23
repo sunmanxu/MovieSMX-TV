@@ -76,6 +76,23 @@ async function request(
   }
 }
 
+/** 取原始字节（脚本 / 猫源包校验 MD5 必须基于原始字节，避免文本解码改动内容） */
+export async function httpBytes(url: string, o: HttpOpts = {}): Promise<Uint8Array> {
+  try {
+    const res = await request(url, 'arraybuffer', o)
+    if (res.status < 200 || res.status >= 300) throw new Error(`HTTP ${res.status}`)
+    return new Uint8Array(toArrayBuffer(res.data))
+  } catch (err) {
+    const msg = String((err as Error)?.message ?? '')
+    const left = o.retries ?? 1
+    if (left > 0 && /network|timeout|timed out|failed|ECONN|aborted|reset/i.test(msg)) {
+      await new Promise((r) => setTimeout(r, 350))
+      return httpBytes(url, { ...o, retries: left - 1 })
+    }
+    throw err
+  }
+}
+
 /** 取文本。网络层失败重试一次，HTTP 4xx/5xx 不重试 */
 export async function httpText(url: string, o: HttpOpts = {}): Promise<string> {
   try {

@@ -4504,3 +4504,201 @@ body.mx-idle .player-gear-btn:not(.open):not(.dragging) {
     width: min(190px, 34vw);
   }
 }
+
+
+/* ==========================================================================
+ * 2026-12-23 手机端适配：顶栏紧凑搜索 / 意见反馈固定单行 / 开关 / 筛选 / 漫威 / 榜单
+ * ========================================================================== */
+.topbar .search-wrap {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.topbar .search-wrap .search-box {
+  width: 100%;
+  max-width: none;
+  min-width: 0;
+}
+.topbar .search-wrap .search-box input {
+  height: 34px;
+  padding: 0 46px 0 32px;
+  font-size: 12.5px;
+}
+.topbar .search-submit {
+  top: 4px;
+  right: 3px;
+  height: 26px;
+  padding: 0 8px;
+  font-size: 11.5px;
+}
+.topbar .search-icon {
+  left: 11px;
+}
+.topbar .fb-chip {
+  width: 58px;
+  min-width: 58px;
+  max-width: 58px;
+  flex: 0 0 58px !important;
+  height: 28px;
+  padding: 0 !important;
+  margin-left: 0;
+}
+.topbar .fb-chip .upd-text {
+  font-size: 10.5px;
+}
+.topbar .upd-chip {
+  margin-left: 0;
+}
+
+.switch.on {
+  background: color-mix(in srgb, var(--accent) 42%, #080a0d) !important;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08), 0 0 0 1px rgba(0, 0, 0, 0.2) !important;
+}
+
+.cf-pop {
+  right: -4px;
+  width: calc(100vw - 24px);
+  max-height: 70dvh;
+  padding: 10px 12px 8px;
+  border-radius: 13px;
+}
+.cf-row {
+  gap: 8px;
+  padding: 8px 0;
+}
+.cf-label {
+  width: 34px;
+  font-size: 11.5px;
+}
+.cf-opt {
+  height: 30px;
+  padding: 0 11px;
+  line-height: 28px;
+}
+
+.catbar-host .cat-tools.ip-cat-tools {
+  flex: 1 1 100%;
+  margin-left: 0;
+  justify-content: flex-start;
+}
+.ip-catbar-slot {
+  width: 100%;
+}
+.ip-catbar-tools {
+  width: 100%;
+  justify-content: flex-start;
+  gap: 6px;
+  white-space: normal;
+}
+.ip-catbar-tools .ip-top-actions {
+  gap: 6px;
+}
+.ip-catbar-tools .ipc-actions {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ip-catbar-tools .seg.seg-sm button {
+  height: 27px;
+  padding: 0 8px;
+  font-size: 11px;
+}
+.ip-catbar-tools .ipc-sort {
+  max-width: 150px;
+  height: 27px;
+  font-size: 11px;
+}
+.ip-catbar-tools .cat-count {
+  font-size: 11px;
+}
+
+.ipc-lane-sub {
+  white-space: normal;
+  line-height: 1.4;
+}
+.ipc-body.is-big .ipc-card {
+  flex-basis: 106px;
+  width: 106px;
+}
+.ipc-body.is-big .ipc-thumb {
+  width: 106px;
+  height: 159px;
+}
+.ipc-body.is-big .ipc-track-inner {
+  gap: 12px;
+}
+.ipc-body.is-big .ipc-card .ipc-card-name {
+  font-size: 12px;
+}
+
+.disc-sheet.is-poster {
+  width: 100%;
+  max-height: 88dvh;
+  border-radius: 16px;
+}
+.disc-sheet-head {
+  padding: 12px 10px 10px 14px;
+  gap: 8px;
+}
+.disc-sheet-titling h3 {
+  font-size: 15px;
+}
+.disc-sheet-actions {
+  gap: 6px;
+}
+.disc-sheet-viewseg button {
+  height: 27px;
+  padding: 0 8px;
+  font-size: 11px;
+}
+.disc-poster-grid {
+  grid-template-columns: repeat(auto-fill, minmax(92px, 1fr));
+  gap: 12px 9px;
+  padding: 12px 12px calc(16px + env(safe-area-inset-bottom, 0px));
+}
+.disc-poster-card {
+  gap: 4px;
+}
+.disc-poster-name {
+  font-size: 11.5px;
+  min-height: 2.6em;
+}
+.disc-poster-meta,
+.disc-poster-score {
+  font-size: 10px;
+}
+.disc-poster-no {
+  top: 4px;
+  left: 4px;
+  min-width: 18px;
+  height: 18px;
+  font-size: 10px;
+}
+
+.tag-kind {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 40%, transparent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+
+@media (orientation: landscape) and (max-height: 560px) {
+  .topbar .search-wrap .search-box {
+    width: 200px;
+    max-width: 200px;
+  }
+  .topbar .search-wrap .search-box input {
+    height: 28px;
+  }
+  .topbar .search-submit {
+    top: 3px;
+    height: 22px;
+    padding: 0 7px;
+    font-size: 11px;
+  }
+  .topbar .fb-chip {
+    height: 26px;
+  }
+  .cf-pop {
+    right: -8px;
+    width: min(560px, calc(100vw - 32px));
+    max-height: 78dvh;
+  }
+}

@@ -1,6 +1,68 @@
 import { useRef, useState } from 'react'
 import { useStore, updateSettings, toast } from '@/store'
-import { ACCENT_PRESETS, BG_ARTS, BG_PRESETS, readImageAsDataUrl, resolveBgColor, resolveBgPresetId } from '@/lib/theme'
+import { BG_ARTS, readImageAsDataUrl, resolveBgColor, resolveBgPresetId } from '@/lib/theme'
+
+
+const MAX_CUSTOM_COLORS = 5
+const BG_BASE = { id: 'black', label: '黑色', color: '#0b0d10' }
+const ACCENT_BASE = { id: 'blue', label: '星蓝', color: '#3b82f6' }
+
+function normalizePalette(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return []
+  const out: string[] = []
+  for (const item of raw) {
+    const c = String(item || '').trim().toLowerCase()
+    if (/^#[0-9a-f]{6}$/.test(c) && !out.includes(c)) out.push(c)
+    if (out.length >= MAX_CUSTOM_COLORS) break
+  }
+  return out
+}
+
+function CustomSwatch({
+  color,
+  active,
+  label,
+  onPick,
+  onDelete
+}: {
+  color: string
+  active: boolean
+  label: string
+  onPick: () => void
+  onDelete: () => void
+}): JSX.Element {
+  const name = `${label} ${color.toUpperCase()}`
+  return (
+    <span
+      className="look-swatch-wrap"
+      onContextMenu={(e) => {
+        e.preventDefault()
+        onDelete()
+      }}
+    >
+      <button
+        type="button"
+        className={`look-swatch look-swatch-custom${active ? ' on' : ''}`}
+        style={{ background: color }}
+        title={`${name}，右键可删除`}
+        aria-label={name}
+        onClick={onPick}
+      />
+      <button
+        type="button"
+        className="look-swatch-del"
+        title="删除这个颜色"
+        aria-label={`删除${name}`}
+        onClick={(e) => {
+          e.stopPropagation()
+          onDelete()
+        }}
+      >
+        −
+      </button>
+    </span>
+  )
+}
 
 function Slider({
   label,
@@ -57,8 +119,55 @@ export function LookPanel(): JSX.Element {
   const [busy, setBusy] = useState(false)
   const bgColor = resolveBgColor(settings)
   const bgPresetId = resolveBgPresetId(settings)
+  const accentNow = (settings.accent || '#3b82f6').toLowerCase()
+  const bgColors = normalizePalette(settings.customBgColors)
+  const accentColors = normalizePalette(settings.customAccentColors)
 
   const patch = (p: Parameters<typeof updateSettings>[0]): void => updateSettings(p)
+
+  const addBgColor = (raw: string): void => {
+    const c = raw.toLowerCase()
+    if (!/^#[0-9a-f]{6}$/.test(c)) return
+    if (!bgColors.includes(c) && bgColors.length >= MAX_CUSTOM_COLORS) {
+      toast('背景色最多添加 5 个')
+      return
+    }
+    patch({
+      customBgColors: bgColors.includes(c) ? bgColors : [...bgColors, c],
+      bgColor: c,
+      bgPreset: 'custom',
+      pureBlack: false
+    })
+  }
+
+  const removeBgColor = (c: string): void => {
+    const active = bgPresetId === 'custom' && bgColor.toLowerCase() === c
+    patch({
+      customBgColors: bgColors.filter((x) => x !== c),
+      ...(active ? { bgPreset: 'black', bgColor: '#0b0d10', pureBlack: false } : {})
+    })
+  }
+
+  const addAccentColor = (raw: string): void => {
+    const c = raw.toLowerCase()
+    if (!/^#[0-9a-f]{6}$/.test(c)) return
+    if (!accentColors.includes(c) && accentColors.length >= MAX_CUSTOM_COLORS) {
+      toast('主题色最多添加 5 个')
+      return
+    }
+    patch({
+      customAccentColors: accentColors.includes(c) ? accentColors : [...accentColors, c],
+      accent: c
+    })
+  }
+
+  const removeAccentColor = (c: string): void => {
+    const active = accentNow === c
+    patch({
+      customAccentColors: accentColors.filter((x) => x !== c),
+      ...(active ? { accent: ACCENT_BASE.color } : {})
+    })
+  }
 
   const onPickBg = async (file: File | null | undefined): Promise<void> => {
     if (!file) return
@@ -77,76 +186,90 @@ export function LookPanel(): JSX.Element {
 
   return (
     <div className="look-panel">
-      <div className="look-row">
-        <div className="look-label">背景色</div>
-        <div className="look-values">
+      <div className="look-color-line">
+        <div className="look-color-group">
+          <div className="look-label">背景色</div>
           <div className="look-swatches">
-            {BG_PRESETS.map((p) =>
-              p.id === 'custom' ? (
-                <label
-                  key={p.id}
-                  className={`look-swatch is-mosaic${bgPresetId === 'custom' ? ' on' : ''}`}
-                  title={p.label}
-                  aria-label={p.label}
-                >
-                  <span className="look-mosaic" aria-hidden="true">
-                    {Array.from({ length: 16 }, (_, i) => (
-                      <i key={i} />
-                    ))}
-                  </span>
-                  <input
-                    type="color"
-                    className="look-color-native"
-                    aria-label="自定义背景色"
-                    value={/^#[0-9a-f]{6}$/i.test(settings.bgColor || '') ? settings.bgColor : '#0b0d10'}
-                    onChange={(e) => patch({ bgColor: e.target.value, bgPreset: 'custom', pureBlack: false })}
-                  />
-                </label>
-              ) : (
-                <button
-                  key={p.id}
-                  type="button"
-                  className={`look-swatch${bgPresetId === p.id ? ' on' : ''}`}
-                  title={p.label}
-                  aria-label={p.label}
-                  style={{ background: p.color }}
-                  onClick={() => patch({ bgPreset: p.id, pureBlack: false })}
-                />
-              )
-            )}
+            <button
+              type="button"
+              className={`look-swatch${bgPresetId === BG_BASE.id ? ' on' : ''}`}
+              title={BG_BASE.label}
+              aria-label={BG_BASE.label}
+              style={{ background: BG_BASE.color }}
+              onClick={() => patch({ bgPreset: BG_BASE.id, pureBlack: false })}
+            />
+            {bgColors.map((c) => (
+              <CustomSwatch
+                key={c}
+                color={c}
+                active={bgPresetId === 'custom' && bgColor.toLowerCase() === c}
+                label="背景色"
+                onPick={() => patch({ bgColor: c, bgPreset: 'custom', pureBlack: false })}
+                onDelete={() => removeBgColor(c)}
+              />
+            ))}
+            <label
+              className={`look-swatch look-swatch-add${bgColors.length >= MAX_CUSTOM_COLORS ? ' is-disabled' : ''}`}
+              title={bgColors.length >= MAX_CUSTOM_COLORS ? '背景色最多添加 5 个' : '添加背景色'}
+              aria-label="添加背景色"
+            >
+              <span aria-hidden="true">＋</span>
+              <input
+                type="color"
+                className="look-color-native"
+                aria-label="选择背景色"
+                defaultValue="#0b0d10"
+                disabled={bgColors.length >= MAX_CUSTOM_COLORS}
+                onChange={(e) => {
+                  const picked = e.target.value
+                  addBgColor(picked)
+                  e.target.value = '#0b0d10'
+                }}
+              />
+            </label>
           </div>
         </div>
-      </div>
 
-      <div className="look-row">
-        <div className="look-label">主题色</div>
-        <div className="look-values">
+        <div className="look-color-group">
+          <div className="look-label">主题色</div>
           <div className="look-swatches">
-            {ACCENT_PRESETS.map((p) => (
-              <button
-                key={p.id}
-                type="button"
-                className={`look-swatch${p.id === 'custom' ? ' is-custom' : ''}${
-                  (settings.accent || '#3b82f6').toLowerCase() === p.color.toLowerCase() ? ' on' : ''
-                }`}
-                title={p.label}
-                aria-label={p.label}
-                style={p.id === 'custom' ? { background: settings.accent } : { background: p.color }}
-                onClick={() => {
-                  if (p.id === 'custom') return
-                  patch({ accent: p.color })
-                }}
-              >
-                {p.id === 'custom' ? <span className="look-custom-plus">＋</span> : null}
-              </button>
-            ))}
-            <input
-              type="color"
-              className="look-color"
-              aria-label="自定义主题色"
-              value={/^#[0-9a-f]{6}$/i.test(settings.accent || '') ? settings.accent : '#3b82f6'}
-              onChange={(e) => patch({ accent: e.target.value })}
+            <button
+              type="button"
+              className={`look-swatch${accentNow === ACCENT_BASE.color ? ' on' : ''}`}
+              title={ACCENT_BASE.label}
+              aria-label={ACCENT_BASE.label}
+              style={{ background: ACCENT_BASE.color }}
+              onClick={() => patch({ accent: ACCENT_BASE.color })}
             />
+            {accentColors.map((c) => (
+              <CustomSwatch
+                key={c}
+                color={c}
+                active={accentNow === c}
+                label="主题色"
+                onPick={() => patch({ accent: c })}
+                onDelete={() => removeAccentColor(c)}
+              />
+            ))}
+            <label
+              className={`look-swatch look-swatch-add${accentColors.length >= MAX_CUSTOM_COLORS ? ' is-disabled' : ''}`}
+              title={accentColors.length >= MAX_CUSTOM_COLORS ? '主题色最多添加 5 个' : '添加主题色'}
+              aria-label="添加主题色"
+            >
+              <span aria-hidden="true">＋</span>
+              <input
+                type="color"
+                className="look-color-native"
+                aria-label="选择主题色"
+                defaultValue="#3b82f6"
+                disabled={accentColors.length >= MAX_CUSTOM_COLORS}
+                onChange={(e) => {
+                  const picked = e.target.value
+                  addAccentColor(picked)
+                  e.target.value = '#3b82f6'
+                }}
+              />
+            </label>
           </div>
         </div>
       </div>
@@ -171,6 +294,9 @@ export function LookPanel(): JSX.Element {
               </button>
             ))}
           </div>
+          {settings.liteMode || settings.ultraLite ? (
+            <div className="look-lite-tip">精简模式已开启：底图可正常预览和选择，但需关闭精简模式后才会实际显示在界面上。</div>
+          ) : null}
           <div className="look-custom-bg">
             <button type="button" className="btn btn-sm" disabled={busy} onClick={() => fileRef.current?.click()}>
               {busy ? <span className="spin" /> : null} 选择自定义底图

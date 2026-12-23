@@ -2566,7 +2566,9 @@ body.mx-idle .art-video-player .art-bottom .art-progress {
 }
 
 .switch.on {
-  background: var(--accent);
+  /* 点亮态底色压暗一档：浅色主题色或白底图上，白色滑块才不会和轨道糊在一起 */
+  background: color-mix(in srgb, var(--accent) 42%, #080a0d);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
 }
 
 .switch.on span {
@@ -4766,4 +4768,10 @@ body.mx-idle .art-video-player .art-bottom .art-progress {
     opacity: 0;
     transform: translateY(4px);
   }
+}
+
+
+/* 开关滑块加一点投影，深色骨架 + 内描边下轮廓更清楚 */
+.switch span {
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.38);
 }

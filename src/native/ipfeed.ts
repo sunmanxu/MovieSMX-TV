@@ -8,11 +8,11 @@ import { staticIpPool } from './ipstatic'
 /**
  * 漫威 / DC 分类片池（与桌面版 ipfeed.ts 对齐）。
  *
- * 现在包里已经焊死了完整的 252 部片单（漫威 138 / DC 114，全部有精确日期与宇宙），
+ * 现在包里已经焊死了完整的 255 部片单（漫威 140 / DC 115，全部有精确日期与宇宙），
  * 打开页面直接返回，不再先扫线上导致首屏只有一部分片子。
  * 内置池始终作为全集底座；用户手动「重扫」时把线上搜到的真片源按同一部片
  * 覆盖到对应条目上（点击可直达真站点），没搜到的继续用内置搜索兜底。
- * 因此无论线上扫到多少，片池数量始终稳定为 138 / 114。
+ * 因此无论线上扫到多少，片池数量始终稳定为 140 / 115。
  */
 
 type Owner = 'marvel' | 'dc'
@@ -89,7 +89,7 @@ async function normalizeLive(owner: Owner, list: Vod[]): Promise<Vod[]> {
 }
 
 /**
- * 以随包 252 部片单为底座，把线上扫到的真片源覆盖进去。
+ * 以随包 255 部片单为底座，把线上扫到的真片源覆盖进去。
  * 只覆盖底座里已有的 key，保证片池数量与 PC 完全一致。
  */
 async function buildPool(owner: Owner, live: Vod[]): Promise<Vod[]> {
@@ -120,7 +120,7 @@ function withTimeout<T>(p: Promise<T>, ms: number, fallback: T | null): Promise<
 const deadSites = new Set<string>()
 
 function pickSites(): { id: string; name: string; api: string }[] {
-  const all = activeSites()
+  const all = activeSites().filter((s) => !s.kind || s.kind === 'cms')
   const alive = all.filter((s) => !deadSites.has(s.id))
   return (alive.length >= 2 ? alive : all).slice(0, SCAN_SITES)
 }

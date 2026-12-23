@@ -643,3 +643,79 @@ html[data-layout='tablet'] .art-video-player .art-controls .art-control-mxPrev {
     font-size: 12px;
   }
 }
+
+
+/* ==========================================================================
+ * 2026-12-23 平板端适配：搜索按钮 / 开关 / 筛选 / 漫威 DC / 榜单大海报
+ * ========================================================================== */
+html[data-layout='tablet'] .search-wrap {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+html[data-layout='tablet'] .search-wrap .search-box {
+  width: min(320px, 30vw);
+  min-width: 0;
+}
+html[data-layout='tablet'] .search-wrap .search-box input {
+  height: 36px;
+  padding: 0 64px 0 34px;
+  font-size: 13px;
+}
+html[data-layout='tablet'] .search-submit {
+  top: 3px;
+  height: 30px;
+  padding: 0 11px;
+}
+html[data-layout='tablet'] .topbar .fb-chip {
+  width: 66px;
+  min-width: 66px;
+  max-width: 66px;
+  flex: 0 0 66px !important;
+  height: 30px;
+  padding: 0 !important;
+}
+
+html[data-layout='tablet'] .switch.on {
+  background: color-mix(in srgb, var(--accent) 42%, #080a0d) !important;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08), 0 0 0 1px rgba(0, 0, 0, 0.2) !important;
+}
+
+html[data-layout='tablet'] .cf-pop {
+  right: -60px;
+  width: min(640px, calc(100vw - 72px));
+}
+
+html[data-layout='tablet'] .disc-sheet.is-poster {
+  width: min(1100px, 100%);
+  max-height: min(88dvh, 860px);
+}
+html[data-layout='tablet'] .disc-sheet.is-list {
+  width: min(680px, 100%);
+}
+html[data-layout='tablet'] .disc-poster-grid {
+  grid-template-columns: repeat(auto-fill, minmax(118px, 1fr));
+  gap: 18px 14px;
+  padding: 16px 18px 20px;
+}
+html[data-layout='tablet'] .disc-poster-name {
+  font-size: 12.5px;
+}
+
+html[data-layout='tablet'] .ip-catbar-tools {
+  gap: 8px;
+  white-space: nowrap;
+}
+html[data-layout='tablet'] .ip-catbar-tools .seg.seg-sm button {
+  height: 28px;
+  padding: 0 9px;
+  font-size: 11.5px;
+}
+html[data-layout='tablet'] .ipbody.is-big .ipc-card,
+html[data-layout='tablet'] .ipc-body.is-big .ipc-card {
+  flex-basis: 132px;
+  width: 132px;
+}
+html[data-layout='tablet'] .ipc-body.is-big .ipc-thumb {
+  width: 132px;
+  height: 198px;
+}

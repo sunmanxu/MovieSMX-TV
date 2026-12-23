@@ -63,6 +63,8 @@ declare global {
         toggle: (id: string, enabled: boolean) => Promise<Subscription[]>
         sync: (id: string) => Promise<Subscription>
         syncAll: () => Promise<Subscription[]>
+        configUrl: (id: string) => Promise<string>
+        pickFile: () => Promise<Subscription>
       }
       home: () => Promise<HomeSection[]>
       homeCached: () => Promise<HomeSection[]>
@@ -83,7 +85,8 @@ declare global {
       categoryFeed: (
         bucket: CatKey,
         page: number,
-        onPartial?: (feed: CatFeed) => void
+        onPartial?: (feed: CatFeed) => void,
+        filter?: Partial<import('@shared/catfilter').CatFilter>
       ) => Promise<CatFeed>
       /** 精选好片：跨榜单抽一屏名作；每搜完一批回调一次，先出的先铺 */
       curatedMix: (n: number, salt: number, onPartial?: (list: Vod[]) => void) => Promise<Vod[]>
@@ -376,5 +379,6 @@ declare global {
 }
 
 export {}
+
 
 

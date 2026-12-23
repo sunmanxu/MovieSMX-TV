@@ -4,10 +4,9 @@ import type { Vod } from '@shared/types'
  * 打进包里的漫威 / DC 完整片池（与 PC 端 build/ipcache.json 对齐）。
  *
  * 数据源：public/ipcache.json
- * - 漫威 138 部（电影 78 / 剧集 60）
- * - DC 114 部（电影 38 / 剧集 76）
- * - 252 部全部带精确上映日期 date 与宇宙归属 universe
- * - 封面已全部落到 public/ipcovers/，断网也能看
+ * - 漫威 140 部 / DC 115 部，共 255 部
+ * - 全部带精确上映日期 date 与宇宙归属 universe
+ * - 封面已全量落到 public/ipcovers/（255 张），断网也能看
  *
  * 内置卡片的 siteId 统一是 'ipstatic'，点击时走站内搜索再进详情，
  * 这样用户禁用了某个采集源也不会点到不存在的站点。
@@ -21,6 +20,7 @@ interface IpCache {
 }
 
 let cache: IpCache | null | undefined
+let manifest: Record<string, string> | null | undefined
 
 async function load(): Promise<IpCache | null> {
   if (cache !== undefined) return cache
@@ -33,29 +33,63 @@ async function load(): Promise<IpCache | null> {
   return cache
 }
 
+async function loadManifest(): Promise<Record<string, string> | null> {
+  if (manifest !== undefined) return manifest
+  try {
+    const r = await fetch('/ipcovers/manifest.json', { cache: 'force-cache' })
+    manifest = r.ok ? ((await r.json()) as Record<string, string>) : null
+  } catch {
+    manifest = null
+  }
+  return manifest
+}
+
+function sha1Hex(text: string): Promise<string> {
+  const bytes = new TextEncoder().encode(text)
+  if (!globalThis.crypto?.subtle) return Promise.resolve('')
+  return crypto.subtle.digest('SHA-1', bytes).then((buf) =>
+    [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('')
+  )
+}
+
+/** 原始封面 URL → 随包本地封面路径；没收录返回空串 */
+async function localCover(url: string): Promise<string> {
+  if (!url || url.startsWith('/ipcovers/')) return url || ''
+  if (!/^https?:\/\//i.test(url)) return ''
+  const map = await loadManifest()
+  if (!map) return ''
+  const hash = await sha1Hex(url)
+  const ext = hash ? map[hash] : ''
+  return ext ? `/ipcovers/${hash}.${ext}` : ''
+}
+
 /** 内置片单（按厂牌过滤），保留规则表里的 date / universe / kind 等全部字段 */
 export async function staticIpPool(owner: Owner): Promise<Vod[]> {
   const data = await load()
   const list = data?.[owner]?.items ?? []
-  return list.map((v, i) => {
-    const s = (x: unknown): string => (x == null ? '' : String(x))
-    return {
-      ...v,
-      siteId: 'ipstatic',
-      siteName: '内置片单',
-      vodId: `st-${owner}-${i}`,
-      name: s(v.name),
-      sub: s(v.sub),
-      year: s(v.year),
-      remarks: s(v.remarks),
-      area: s(v.area),
-      lang: s(v.lang),
-      actor: s(v.actor),
-      director: s(v.director),
-      content: s(v.content),
-      score: s(v.score),
-      typeName: s(v.typeName),
-      ip: v.ip ? { ...v.ip, owner } : v.ip
-    }
-  })
+  return Promise.all(
+    list.map(async (v, i) => {
+      const s = (x: unknown): string => (x == null ? '' : String(x))
+      const pic = await localCover(String(v.pic ?? ''))
+      return {
+        ...v,
+        siteId: 'ipstatic',
+        siteName: '内置片单',
+        vodId: `st-${owner}-${i}`,
+        name: s(v.name),
+        sub: s(v.sub),
+        pic: pic || s(v.pic),
+        year: s(v.year),
+        remarks: s(v.remarks),
+        area: s(v.area),
+        lang: s(v.lang),
+        actor: s(v.actor),
+        director: s(v.director),
+        content: s(v.content),
+        score: s(v.score),
+        typeName: s(v.typeName),
+        ip: v.ip ? { ...v.ip, owner } : v.ip
+      }
+    })
+  )
 }

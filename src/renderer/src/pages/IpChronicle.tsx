@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
 import type { Vod } from '@shared/types'
@@ -7,7 +7,8 @@ import { Poster } from '@/components/Poster'
 import { Icon } from '@/components/Icon'
 import { resolveStaticVod } from '@/components/VodCard'
 import { useLongPress } from '@/components/DoubanMarkMenu'
-import { toast } from '@/store'
+import { toast, useStore } from '@/store'
+import { metaKeyOf } from '@/lib/rating'
 
 export type ChronSort = 'release' | 'timeline' | 'series'
 export type ChronKind = 'all' | 'movie' | 'tv'
@@ -32,6 +33,7 @@ export const UNIVERSE_META: Record<IpUniverse, { label: string; color: string }>
   ff: { label: '神奇四侠宇宙', color: '#3b82f6' },
   sony: { label: '索尼蜘蛛侠宇宙', color: '#ec4899' },
   'marvel-classic': { label: '漫威经典', color: '#94a3b8' },
+  'marvel-side': { label: '漫威衍生支线', color: '#8b5cf6' },
   dceu: { label: 'DC 扩展宇宙', color: '#3b82f6' },
   dcu: { label: 'DC 新宇宙', color: '#22d3ee' },
   batman: { label: '蝙蝠侠系列', color: '#f2c14e' },
@@ -128,8 +130,12 @@ function sortLane(list: ChronEntry[], sort: ChronSort, universe: IpUniverse): Ch
   return out
 }
 
-function ChronCard({ entry, hot }: { entry: ChronEntry; hot?: boolean }): JSX.Element {
+function ChronCard({ entry, hot, bigPoster }: { entry: ChronEntry; hot?: boolean; bigPoster?: boolean }): JSX.Element {
   const v = entry.vod
+  const ratings = useStore((s) => s.ratings)
+  const hint = ratings[metaKeyOf(v.name, v.year ?? '')]
+  const score =
+    typeof hint?.douban === 'number' ? hint.douban : typeof hint?.tomato === 'number' ? hint.tomato / 10 : 0
   const navigate = useNavigate()
   const [busy, setBusy] = useState(false)
   const press = useLongPress({
@@ -167,7 +173,7 @@ function ChronCard({ entry, hot }: { entry: ChronEntry; hot?: boolean }): JSX.El
 
   return (
     <a
-      className={`ipc-card${entry.isTv ? ' is-tv' : ''}`}
+      className={`ipc-card${entry.isTv ? ' is-tv' : ''}${bigPoster ? ' is-big' : ''}`}
       href={direct ? to : `/detail/ipstatic/${encodeURIComponent(v.vodId)}`}
       aria-busy={busy}
       title={`${v.name}${entry.date ? `（${entry.date}）` : entry.year ? `（${entry.year}）` : ''}`}
@@ -194,6 +200,7 @@ function ChronCard({ entry, hot }: { entry: ChronEntry; hot?: boolean }): JSX.El
         <span className="ipc-meta">
           <span className={`ipc-kind${entry.isTv ? ' tv' : ''}`}>{entry.isTv ? '剧集' : '电影'}</span>
           {entry.date || entry.year ? <span className="ipc-year">{entry.date || entry.year}</span> : null}
+          {score > 0 ? <span className="ipc-score">豆瓣 {score.toFixed(1)}</span> : null}
         </span>
       </span>
       {hot ? <span className="ipc-new">NEW</span> : null}
@@ -201,10 +208,31 @@ function ChronCard({ entry, hot }: { entry: ChronEntry; hot?: boolean }): JSX.El
   )
 }
 
-/** 横向泳道：安卓端交给原生触摸横滑，不再监听鼠标滚轮 */
+/** 横向泳道：保留安卓原生触摸横滑，同时跟踪真实 scrollLeft 与溢出状态驱动两侧渐隐 */
 function ChronTrack({ children }: { children: ReactNode }): JSX.Element {
+  const railRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const el = railRef.current
+    if (!el) return
+    const syncEdge = (): void => {
+      const max = Math.max(0, el.scrollWidth - el.clientWidth)
+      el.dataset.overflow = max > 2 ? '1' : '0'
+      el.dataset.atStart = el.scrollLeft > 2 ? '1' : '0'
+      el.dataset.atEnd = max <= 2 || el.scrollLeft >= max - 2 ? '1' : '0'
+    }
+    syncEdge()
+    el.addEventListener('scroll', syncEdge, { passive: true })
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(syncEdge) : null
+    ro?.observe(el)
+    window.addEventListener('resize', syncEdge)
+    return () => {
+      el.removeEventListener('scroll', syncEdge)
+      window.removeEventListener('resize', syncEdge)
+      ro?.disconnect()
+    }
+  }, [])
   return (
-    <div className="ipc-track" role="list">
+    <div className="ipc-track" role="list" ref={railRef}>
       {children}
     </div>
   )
@@ -216,6 +244,7 @@ interface Props {
   kind: ChronKind
   sort: ChronSort
   universe: IpUniverse | 'all'
+  bigPoster?: boolean
   loading: boolean
   scanRunning: boolean
   scanDone: number
@@ -228,6 +257,7 @@ export function IpChronicle({
   kind,
   sort,
   universe,
+  bigPoster = false,
   loading,
   scanRunning,
   scanDone,
@@ -304,23 +334,7 @@ export function IpChronicle({
   }
 
   return (
-    <div className="ipc-body">
-      <div className="ipc-summary">
-        <div className="ipc-summary-text">
-          <strong>当前排序：{sortInfo.title}</strong>
-          <span>{sortInfo.desc}</span>
-        </div>
-        <div className="ipc-legend" aria-hidden>
-          <span>
-            <i className="m" />
-            电影
-          </span>
-          <span>
-            <i className="t" />
-            剧集
-          </span>
-        </div>
-      </div>
+    <div className={`ipc-body${bigPoster ? ' is-big' : ''}`}>
       {lanes.map((lane) => (
         <section
           className="ipc-lane"
@@ -345,6 +359,7 @@ export function IpChronicle({
                   key={`${entry.vod.siteId}-${entry.vod.vodId}`}
                   entry={entry}
                   hot={lane.newest >= 2025 && entry.year === lane.newest}
+                  bigPoster={bigPoster}
                 />
               ))}
             </div>

@@ -76,7 +76,8 @@ export async function siteHealth(): Promise<SiteHealth[]> {
   for (const sub of subsStore.get()) {
     for (const s of sub.sites) siteNames.set(s.id, sub.name)
   }
-  const sites = activeSites()
+  // 健康检查只探 CMS 直连站，脚本源 / M3U / 猫源不走苹果 CMS 探测接口
+  const sites = activeSites().filter((s) => !s.kind || s.kind === 'cms')
   const out: SiteHealth[] = new Array(sites.length)
   let idx = 0
   async function worker(): Promise<void> {

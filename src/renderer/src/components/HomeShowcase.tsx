@@ -204,6 +204,34 @@ function RankRow({
   )
 }
 
+function PosterCard({
+  v,
+  index,
+  score,
+  onOpen
+}: {
+  v: Vod
+  index: number
+  score: number
+  onOpen: () => void
+}): JSX.Element {
+  const press = useLongPress({ name: v.name, year: v.year, doubanId: (v as Vod & { doubanId?: string }).doubanId })
+  const meta = [v.typeName || v.remarks, v.year].filter(Boolean).join(' · ') || '暂无年份'
+  return (
+    <button type="button" className="disc-poster-card" {...press} onClick={onOpen}>
+      <span className="disc-poster-pic">
+        <span className={`disc-poster-no${index < 3 ? ' top' : ''}`}>{index + 1}</span>
+        <Poster src={v.pic} name={v.name} year={v.year} siteId={v.siteId} vodId={v.vodId} noBadge eager={index < 18} />
+      </span>
+      <span className="disc-poster-name">{v.name}</span>
+      <span className="disc-poster-meta">{meta}</span>
+      <span className={`disc-poster-score${score > 0 ? '' : ' muted'}`}>
+        {score > 0 ? `豆瓣 ${score.toFixed(1)}` : '评分加载中'}
+      </span>
+    </button>
+  )
+}
+
 interface CardView {
   def: CardDef
   all: Vod[]
@@ -240,6 +268,13 @@ export function HomeShowcase(): JSX.Element | null {
   const [stale, setStale] = useState(false)
   const [refreshTick, setRefreshTick] = useState(0)
   const [openId, setOpenId] = useState<string>('')
+  const [sheetView, setSheetView] = useState<'poster' | 'list'>(() => {
+    try {
+      return localStorage.getItem('moviesmx.discview') === 'list' ? 'list' : 'poster'
+    } catch {
+      return 'poster'
+    }
+  })
   const [backdrops, setBackdrops] = useState<Record<string, string>>({})
   const loadedAt = useRef<number>(initialCache?.at ?? 0)
   const backdropTried = useRef<Set<string>>(new Set())
@@ -545,33 +580,92 @@ export function HomeShowcase(): JSX.Element | null {
                 if (e.target === e.currentTarget) setOpenId('')
               }}
             >
-              <div className="disc-sheet" role="dialog" aria-modal="true" aria-label={`${openView.def.title}榜单`}>
+              <div
+                className={`disc-sheet is-${sheetView}`}
+                role="dialog"
+                aria-modal="true"
+                aria-label={`${openView.def.title}榜单`}
+              >
                 <header className="disc-sheet-head">
                   <div className="disc-sheet-titling">
                     <h3>{openView.def.title}</h3>
-                    <span>{openView.def.sub} · 共 {openView.all.length} 部</span>
+                    <span>
+                      {openView.def.sub} · 共 {openView.all.length} 部
+                    </span>
                   </div>
-                  <button type="button" className="disc-sheet-close" aria-label="关闭" onClick={() => setOpenId('')}>
-                    <Icon name="close" size={18} />
-                  </button>
-                </header>
-                <div className="disc-sheet-list">
-                  {openView.all.slice(0, 80).map((v, i) => {
-                    const score = ratings[metaKeyOf(v.name, v.year)]?.douban ?? 0
-                    return (
-                      <RankRow
-                        key={`${v.siteId}-${v.vodId}`}
-                        v={v}
-                        index={i}
-                        score={score}
-                        onOpen={() => {
-                          setOpenId('')
-                          openDetail(v)
+                  <div className="disc-sheet-actions">
+                    <div className="seg seg-sm disc-sheet-viewseg" role="group" aria-label="展示方式">
+                      <button
+                        type="button"
+                        className={sheetView === 'poster' ? 'on' : ''}
+                        onClick={() => {
+                          setSheetView('poster')
+                          try {
+                            localStorage.setItem('moviesmx.discview', 'poster')
+                          } catch {
+                            /* ignore */
+                          }
                         }}
-                      />
-                    )
-                  })}
-                </div>
+                      >
+                        大海报
+                      </button>
+                      <button
+                        type="button"
+                        className={sheetView === 'list' ? 'on' : ''}
+                        onClick={() => {
+                          setSheetView('list')
+                          try {
+                            localStorage.setItem('moviesmx.discview', 'list')
+                          } catch {
+                            /* ignore */
+                          }
+                        }}
+                      >
+                        列表
+                      </button>
+                    </div>
+                    <button type="button" className="disc-sheet-close" aria-label="关闭" onClick={() => setOpenId('')}>
+                      <Icon name="close" size={18} />
+                    </button>
+                  </div>
+                </header>
+                {sheetView === 'poster' ? (
+                  <div className="disc-poster-grid">
+                    {openView.all.slice(0, 80).map((v, i) => {
+                      const score = ratings[metaKeyOf(v.name, v.year)]?.douban ?? 0
+                      return (
+                        <PosterCard
+                          key={`${v.siteId}-${v.vodId}`}
+                          v={v}
+                          index={i}
+                          score={score}
+                          onOpen={() => {
+                            setOpenId('')
+                            openDetail(v)
+                          }}
+                        />
+                      )
+                    })}
+                  </div>
+                ) : (
+                  <div className="disc-sheet-list">
+                    {openView.all.slice(0, 80).map((v, i) => {
+                      const score = ratings[metaKeyOf(v.name, v.year)]?.douban ?? 0
+                      return (
+                        <RankRow
+                          key={`${v.siteId}-${v.vodId}`}
+                          v={v}
+                          index={i}
+                          score={score}
+                          onOpen={() => {
+                            setOpenId('')
+                            openDetail(v)
+                          }}
+                        />
+                      )
+                    })}
+                  </div>
+                )}
               </div>
             </div>,
             document.body

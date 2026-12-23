@@ -1,5 +1,7 @@
+import type { CatFilter } from '@shared/catfilter'
 import type { AppSettings, CatKey, DoubanCardRef, DoubanStatus, FavoriteItem, HistoryItem, Vod, VodBundle } from '@shared/types'
 import * as svc from './service'
+import { saf } from './saf'
 import { appInfo, getSettings, setSettings, settingsStore, subsStore } from './stores'
 import {
   addFollow,
@@ -79,7 +81,13 @@ function buildApi(): Window['api'] {
       remove: async (id: string) => svc.removeSub(id),
       toggle: async (id: string, enabled: boolean) => svc.toggleSub(id, enabled),
       sync: async (id: string) => svc.syncSub(id),
-      syncAll: async () => svc.syncAll()
+      syncAll: async () => svc.syncAll(),
+      configUrl: async (id: string) => svc.subConfigUrl(id),
+      pickFile: async () => {
+        const r = await saf.pickFile({ mime: '*/*' })
+        if (!r.ok || !r.uri) throw new Error(r.error || '没有选择文件')
+        return svc.addSubFromUri(r.uri, r.name || '本地订阅.json')
+      }
     },
 
     home: async () => svc.home(),
@@ -89,8 +97,9 @@ function buildApi(): Window['api'] {
     categoryFeed: async (
       bucket: CatKey,
       page: number,
-      onPartial?: (feed: { items: Vod[]; hasMore: boolean }) => void
-    ) => svc.categoryFeed(bucket, page, onPartial),
+      onPartial?: (feed: { items: Vod[]; hasMore: boolean }) => void,
+      filter?: Partial<CatFilter>
+    ) => svc.categoryFeed(bucket, page, onPartial, filter),
     curatedMix: async (n: number, salt: number, onPartial?: (list: Vod[]) => void) =>
       svc.curatedMixPicks(n, salt, onPartial),
 
@@ -346,3 +355,4 @@ function buildApi(): Window['api'] {
 }
 
 export { buildApi }
+

@@ -106,24 +106,29 @@ export function TopBar({ onMenu }: { onMenu: () => void }): JSX.Element {
         <Icon name="list" size={19} />
       </button>
 
-      <div className="search-box">
-        <span className="search-icon">
-          <Icon name="search" size={15} />
-        </span>
-        <input
-          ref={inputRef}
-          value={wd}
-          placeholder="搜片名"
-          onChange={(e) => setWd(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') submit()
-            if (e.key === 'Escape') {
-              setWd('')
-              e.currentTarget.blur()
-            }
-          }}
-        />
-        <span className="search-kbd">/</span>
+      <div className="search-wrap">
+        <div className="search-box">
+          <span className="search-icon">
+            <Icon name="search" size={15} />
+          </span>
+          <input
+            ref={inputRef}
+            value={wd}
+            placeholder="搜片名"
+            onChange={(e) => setWd(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') submit()
+              if (e.key === 'Escape') {
+                setWd('')
+                e.currentTarget.blur()
+              }
+            }}
+          />
+          <span className="search-kbd">/</span>
+          <button type="button" className="search-submit" title="搜索" aria-label="搜索" onClick={submit}>
+            搜索
+          </button>
+        </div>
       </div>
 
       <button
