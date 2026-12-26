@@ -127,6 +127,42 @@ html.tv-mode button:disabled {
   background: rgba(59, 130, 246, 0.3);
 }
 
+.tv-nav-item.has-logo {
+  min-width: clamp(46px, 4.2vw, 68px);
+  justify-content: center;
+  padding-left: clamp(12px, 1.05vw, 18px);
+  padding-right: clamp(12px, 1.05vw, 18px);
+}
+
+.tv-nav-logo {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+
+.tv-nav-logo.is-marvel img {
+  display: block;
+  width: auto;
+  height: clamp(18px, 1.55vw, 27px);
+}
+
+.tv-nav-logo.is-dc {
+  width: clamp(23px, 1.9vw, 32px);
+  height: clamp(23px, 1.9vw, 32px);
+  box-sizing: border-box;
+  padding: 2px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+}
+
+.tv-nav-logo.is-dc img {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
 .tv-main {
   position: absolute;
   inset: 0;
@@ -587,11 +623,12 @@ html.tv-mode button:disabled {
 }
 
 .tv-search-dock {
-  align-self: start;
+  align-self: stretch;
   display: flex;
   flex-direction: column;
   gap: clamp(6px, 0.9vh, 11px);
   min-height: 0;
+  height: 100%;
   max-height: 100%;
   overflow: hidden;
   padding: clamp(9px, 1.2vh, 15px);
@@ -871,6 +908,59 @@ html.tv-mode .tv-dock-searchbar input[data-tv-focus]:focus-visible {
   color: #fff;
 }
 
+.tv-dock-foot {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: clamp(7px, 0.85vh, 11px);
+  padding-top: clamp(8px, 1vh, 13px);
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+
+.tv-dock-foot-head {
+  flex: none;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.tv-dock-foot-head span {
+  font-size: clamp(12px, 0.9vw, 16px);
+  font-weight: 700;
+  color: #e9f0fa;
+}
+
+.tv-dock-foot-head small {
+  color: #8894a5;
+  font-size: clamp(10px, 0.72vw, 13px);
+}
+
+.tv-dock-quick {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: clamp(6px, 0.6vw, 10px);
+}
+
+.tv-dock-quick .tv-chip {
+  padding: clamp(6px, 0.7vh, 10px) clamp(10px, 0.85vw, 15px);
+  font-size: clamp(11px, 0.82vw, 14px);
+  background: rgba(255, 255, 255, 0.065);
+}
+
+.tv-dock-tip {
+  margin: auto 0 0;
+  padding: clamp(8px, 1vh, 12px) clamp(10px, 0.85vw, 14px);
+  border-radius: 10px;
+  background: rgba(59, 130, 246, 0.09);
+  border: 1px solid rgba(96, 165, 250, 0.14);
+  color: #96a5b8;
+  font-size: clamp(10px, 0.76vw, 13px);
+  line-height: 1.55;
+}
+
 /* 右侧探索 / 结果区 */
 .tv-search-main {
   min-width: 0;
@@ -879,6 +969,16 @@ html.tv-mode .tv-dock-searchbar input[data-tv-focus]:focus-visible {
   overflow-x: hidden;
   padding: 4px 6px 68px 2px;
   scroll-behavior: smooth;
+}
+
+.tv-search-layout:not(.dock-closed) .tv-search-main {
+  padding-bottom: 8px;
+}
+
+.tv-explore {
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
 }
 
 .tv-explore-head,
@@ -978,9 +1078,12 @@ html.tv-mode .tv-dock-searchbar input[data-tv-focus]:focus-visible {
 }
 
 .tv-hot-grid {
+  flex: 1 1 auto;
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-auto-rows: minmax(52px, 1fr);
   gap: clamp(8px, 1vh, 13px) clamp(10px, 1vw, 18px);
+  align-content: stretch;
 }
 
 .tv-hot-item {
@@ -1202,6 +1305,22 @@ html.tv-mode .tv-dock-searchbar input[data-tv-focus]:focus-visible {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(clamp(260px, 25vw, 420px), 1fr));
   gap: clamp(12px, 1.1vw, 20px);
+}
+
+.tv-history-page {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+.tv-history-page .tv-history-grid {
+  flex: 1 1 auto;
+  align-content: start;
+}
+
+.tv-history-page .tv-empty-large {
+  flex: 1 1 auto;
+  min-height: 0;
 }
 
 .tv-history-card {
@@ -1662,8 +1781,14 @@ html.tv-mode .tv-dock-searchbar input[data-tv-focus]:focus-visible {
 }
 
 .tv-mode .tv-ip-body .ipc-lane {
+  grid-template-columns: clamp(140px, 12vw, 230px) minmax(0, 1fr);
+  gap: clamp(10px, 1vw, 18px);
   padding: 12px 0 8px;
-  gap: 4px;
+}
+
+.tv-mode .tv-ip-body .ipc-lane-head {
+  min-width: 0;
+  padding-right: 4px;
 }
 
 .tv-mode .tv-ip-body .ipc-lane-name {
@@ -1725,18 +1850,161 @@ html.tv-mode .tv-dock-searchbar input[data-tv-focus]:focus-visible {
   font-size: clamp(9px, 0.68vw, 12px);
 }
 
+.tv-ip-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.tv-ip-logo {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+
+.tv-ip-logo.is-marvel img {
+  display: block;
+  width: auto;
+  height: clamp(20px, 1.65vw, 28px);
+}
+
+.tv-ip-logo.is-dc {
+  width: clamp(22px, 1.8vw, 30px);
+  height: clamp(22px, 1.8vw, 30px);
+  box-sizing: border-box;
+  padding: 2px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.32);
+}
+
+.tv-ip-logo.is-dc img {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+/* 编年史大封面模式：TV 上完整展示 2:3 竖版海报，避免被紧凑卡片高度裁切 */
+.tv-mode .tv-ip-body .ipc-body.is-big .ipc-track {
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 4px 6px 14px;
+  margin: 0 -6px;
+}
+
+.tv-mode .tv-ip-body .ipc-body.is-big .ipc-track-inner {
+  align-items: flex-start;
+  gap: clamp(12px, 0.95vw, 18px);
+  padding: 2px 8px 4px 2px;
+}
+
+.tv-mode .tv-ip-body .ipc-body.is-big .ipc-card {
+  flex: 0 0 clamp(126px, 9.4vw, 164px);
+  width: clamp(126px, 9.4vw, 164px);
+  height: auto;
+  gap: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  overflow: visible;
+}
+
+.tv-mode .tv-ip-body .ipc-body.is-big .ipc-card:active,
+.tv-mode .tv-ip-body .ipc-body.is-big .ipc-card:hover {
+  transform: translateY(-3px);
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+}
+
+.tv-mode .tv-ip-body .ipc-body.is-big .ipc-strip {
+  display: none;
+}
+
+.tv-mode .tv-ip-body .ipc-body.is-big .ipc-thumb {
+  width: 100%;
+  height: auto;
+  aspect-ratio: 2 / 3;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.36);
+}
+
+.tv-mode .tv-ip-body .ipc-body.is-big .ipc-thumb .poster {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  border-radius: 10px;
+  aspect-ratio: auto;
+}
+
+.tv-mode .tv-ip-body .ipc-body.is-big .ipc-main {
+  flex: 0 0 auto;
+  gap: 5px;
+  padding: 8px 2px 0;
+}
+
 /* ------------------------------------------------------------ 设置 */
 
 .tv-settings-page {
-  max-width: 1400px;
+  max-width: none;
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.tv-settings-grid {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.08fr);
+  grid-template-rows: auto auto 1fr auto;
+  gap: clamp(14px, 1.3vw, 22px);
+  align-items: start;
 }
 
 .tv-settings-section {
-  margin-bottom: clamp(16px, 2.4vh, 28px);
+  margin-bottom: 0;
   padding: clamp(14px, 1.7vh, 22px) clamp(14px, 1.5vw, 24px);
   border-radius: 16px;
   background: rgba(255, 255, 255, 0.04);
   border: 1px solid var(--tv-line);
+}
+
+.tv-settings-play {
+  grid-column: 1;
+  grid-row: 1;
+}
+
+.tv-settings-tmdb {
+  grid-column: 1;
+  grid-row: 2;
+}
+
+.tv-settings-subs {
+  grid-column: 2;
+  grid-row: 1 / span 3;
+  align-self: stretch;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.tv-settings-subs .tv-sub-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.tv-settings-about {
+  grid-column: 1 / -1;
+  grid-row: 4;
 }
 
 .tv-settings-section .tv-section-head span {

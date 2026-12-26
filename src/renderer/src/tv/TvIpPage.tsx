@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { Vod } from '@shared/types'
 import type { IpUniverse } from '@shared/ipdb'
+import marvelLogo from '@/assets/marvel-logo.svg'
+import dcLogo from '@/assets/dc-logo.svg'
 import { focusFirstTv } from './tvFocus'
 import {
   IpChronicle,
@@ -73,7 +75,12 @@ export function TvIpPage({ owner }: { owner: 'marvel' | 'dc' }): JSX.Element {
     <div className="tv-page tv-ip-page">
       <div className="tv-page-head tv-ip-head">
         <div>
-          <span className="tv-eyebrow">{label}宇宙</span>
+          <span className="tv-eyebrow tv-ip-eyebrow">
+            <span className={`tv-ip-logo${owner === 'dc' ? ' is-dc' : ' is-marvel'}`}>
+              <img src={owner === 'dc' ? dcLogo : marvelLogo} alt="" />
+            </span>
+            <span>宇宙</span>
+          </span>
           <h1>{label}编年史</h1>
         </div>
         <div className="tv-ip-filters">

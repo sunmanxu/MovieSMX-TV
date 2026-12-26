@@ -3,6 +3,8 @@ import { HashRouter, Route, Routes, useLocation, useNavigate } from 'react-route
 import { useStore } from '@/store'
 import { Icon } from '@/components/Icon'
 import logo64 from '@/assets/logo-64.png'
+import marvelLogo from '@/assets/marvel-logo.svg'
+import dcLogo from '@/assets/dc-logo.svg'
 import { useTvRemote } from './tvFocus'
 import { TvHome } from './TvHome'
 import { TvSearch } from './TvSearch'
@@ -15,13 +17,19 @@ import { TvSettings } from './TvSettings'
 
 const Player = lazy(() => import('@/pages/Player').then((m) => ({ default: m.Player })))
 
-const NAV: { to: string; label: string; icon: string; match: (p: string) => boolean }[] = [
+const NAV: {
+  to: string
+  label: string
+  icon?: string
+  logo?: 'marvel' | 'dc'
+  match: (p: string) => boolean
+}[] = [
   { to: '/', label: '首页', icon: 'home', match: (p) => p === '/' },
   { to: '/search', label: '搜索', icon: 'search', match: (p) => p.startsWith('/search') },
   { to: '/history', label: '历史', icon: 'clock', match: (p) => p.startsWith('/history') },
   { to: '/live', label: '直播', icon: 'broadcast', match: (p) => p.startsWith('/live') },
-  { to: '/marvel', label: '漫威', icon: 'sparkle', match: (p) => p === '/marvel' },
-  { to: '/dc', label: 'DC', icon: 'layers', match: (p) => p === '/dc' },
+  { to: '/marvel', label: '漫威', logo: 'marvel', match: (p) => p === '/marvel' },
+  { to: '/dc', label: 'DC', logo: 'dc', match: (p) => p === '/dc' },
   { to: '/settings', label: '设置', icon: 'settings', match: (p) => p === '/settings' }
 ]
 
@@ -81,13 +89,25 @@ function TvLayout(): JSX.Element {
                 <button
                   key={item.to}
                   type="button"
-                  className={`tv-nav-item${active ? ' active' : ''}`}
+                  className={`tv-nav-item${active ? ' active' : ''}${item.logo ? ' has-logo' : ''}`}
                   data-tv-focus
                   data-tv-default={item.to === '/' && location.pathname === '/' ? '1' : undefined}
+                  aria-label={item.label}
+                  title={item.label}
                   onClick={() => navigate(item.to)}
                 >
-                  <Icon name={item.icon} size={18} />
-                  <span>{item.label}</span>
+                  {item.logo === 'marvel' ? (
+                    <span className="tv-nav-logo is-marvel">
+                      <img src={marvelLogo} alt="" />
+                    </span>
+                  ) : item.logo === 'dc' ? (
+                    <span className="tv-nav-logo is-dc">
+                      <img src={dcLogo} alt="" />
+                    </span>
+                  ) : (
+                    <Icon name={item.icon ?? 'home'} size={18} />
+                  )}
+                  {item.logo ? null : <span>{item.label}</span>}
                 </button>
               )
             })}

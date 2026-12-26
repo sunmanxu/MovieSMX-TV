@@ -42,7 +42,15 @@ const HOT_PICKS: Array<{ name: string; year: string; kind: string }> = [
   { name: '周处除三害', year: '2023', kind: '电影 · 动作' },
   { name: '狂飙', year: '2023', kind: '剧集 · 犯罪' },
   { name: '哪吒之魔童降世', year: '2019', kind: '电影 · 动画' },
-  { name: '三体', year: '2023', kind: '剧集 · 科幻' }
+  { name: '三体', year: '2023', kind: '剧集 · 科幻' },
+  { name: '让子弹飞', year: '2010', kind: '电影 · 剧情' },
+  { name: '星际穿越', year: '2014', kind: '电影 · 科幻' },
+  { name: '庆余年2', year: '2024', kind: '剧集 · 古装' },
+  { name: '我的阿勒泰', year: '2024', kind: '剧集 · 剧情' },
+  { name: '沙丘2', year: '2024', kind: '电影 · 科幻' },
+  { name: '琅琊榜', year: '2015', kind: '剧集 · 古装' },
+  { name: '疯狂动物城', year: '2016', kind: '电影 · 动画' },
+  { name: '隐秘的角落', year: '2020', kind: '剧集 · 悬疑' }
 ]
 
 type PadMode = 't9' | 'qwerty' | 'num'
@@ -730,6 +738,23 @@ export function TvSearch(): JSX.Element {
                   搜索
                 </button>
               </div>
+            </div>
+
+            <div className="tv-dock-foot">
+              <div className="tv-dock-foot-head">
+                <span>快捷找片</span>
+                <small>遥控器选一个直接搜</small>
+              </div>
+              <div className="tv-dock-quick">
+                {HOT_PICKS.slice(4).map((h) => (
+                  <button key={h.name} type="button" className="tv-chip" data-tv-focus onClick={() => submit(h.name)}>
+                    {h.name}
+                  </button>
+                ))}
+              </div>
+              <p className="tv-dock-tip">
+                遥控器按「拼音 / 字母 / 123」切换小键盘；也可以点搜索框右侧扫码，用手机输入后电视自动开始搜索。
+              </p>
             </div>
           </aside>
         ) : null}

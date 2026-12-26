@@ -28,7 +28,7 @@ export function TvHistory(): JSX.Element {
   const groups = [...items].filter((g) => g.items?.length).sort((a, b) => (b.items[0]?.updatedAt ?? 0) - (a.items[0]?.updatedAt ?? 0))
 
   return (
-    <div className="tv-page">
+    <div className="tv-page tv-history-page">
       <div className="tv-page-head">
         <div>
           <span className="tv-eyebrow">继续观看</span>

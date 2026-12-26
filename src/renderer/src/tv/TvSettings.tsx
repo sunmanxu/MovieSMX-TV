@@ -52,10 +52,11 @@ export function TvSettings(): JSX.Element {
         </div>
       </div>
 
-      <section className="tv-settings-section">
-        <div className="tv-section-head">
-          <span>播放与弹幕</span>
-        </div>
+      <div className="tv-settings-grid">
+        <section className="tv-settings-section tv-settings-play">
+          <div className="tv-section-head">
+            <span>播放与弹幕</span>
+          </div>
         <div className="tv-setting-row">
           <div>
             <b>默认显示弹幕</b>
@@ -88,7 +89,7 @@ export function TvSettings(): JSX.Element {
         </div>
       </section>
 
-      <section className="tv-settings-section">
+      <section className="tv-settings-section tv-settings-tmdb">
         <div className="tv-section-head">
           <span>首页高清背景</span>
           <small>与 MarcoMovie 同源：TMDB 原图</small>
@@ -126,7 +127,7 @@ export function TvSettings(): JSX.Element {
         </div>
       </section>
 
-      <section className="tv-settings-section">
+      <section className="tv-settings-section tv-settings-subs">
         <div className="tv-section-head">
           <span>订阅源</span>
           <small>{subs.length} 个</small>
@@ -183,7 +184,7 @@ export function TvSettings(): JSX.Element {
         )}
       </section>
 
-      <section className="tv-settings-section tv-about">
+      <section className="tv-settings-section tv-settings-about tv-about">
         <div className="tv-section-head">
           <span>关于</span>
         </div>
@@ -193,6 +194,7 @@ export function TvSettings(): JSX.Element {
           <span>独立电视端包名：cn.sunmanxu.moviesmx.tv</span>
         </div>
       </section>
+      </div>
     </div>
   )
 }
