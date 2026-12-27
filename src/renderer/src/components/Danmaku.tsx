@@ -73,13 +73,13 @@ export function Danmaku({
     ptrRef.current = 0
     liveRef.current = []
     pendingRef.current = []
-    layerRef.current?.replaceChildren()
+    if (layerRef.current) layerRef.current.textContent = ''
   }, [items])
 
   useEffect(() => {
     const layer = layerRef.current
     if (!layer) return
-    layer.replaceChildren()
+    layer.textContent = ''
     liveRef.current = []
     pendingRef.current = []
     ptrRef.current = 0
@@ -95,7 +95,7 @@ export function Danmaku({
     let prevT = -1
 
     const clearAll = (): void => {
-      layer.replaceChildren()
+      layer.textContent = ''
       liveRef.current = []
       pendingRef.current = []
       laneUse.length = 0

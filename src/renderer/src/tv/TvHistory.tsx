@@ -27,6 +27,11 @@ export function TvHistory(): JSX.Element {
 
   const groups = [...items].filter((g) => g.items?.length).sort((a, b) => (b.items[0]?.updatedAt ?? 0) - (a.items[0]?.updatedAt ?? 0))
 
+  // 历史记录异步加载完成后，如果当前没有焦点（原空状态按钮被替换掉），把焦点交给第一条记录
+  useEffect(() => {
+    if (groups.length) focusFirstTv()
+  }, [groups.length])
+
   return (
     <div className="tv-page tv-history-page">
       <div className="tv-page-head">
@@ -71,7 +76,7 @@ export function TvHistory(): JSX.Element {
               >
                 <span className="tv-history-pic">
                   {g.pic || it?.pic ? (
-                    <img src={g.pic || it?.pic} alt="" loading="lazy" />
+                    <img src={g.pic || it?.pic} alt="" loading="lazy" decoding="async" />
                   ) : (
                     <span className="tv-card-fallback">{g.name.slice(0, 2)}</span>
                   )}

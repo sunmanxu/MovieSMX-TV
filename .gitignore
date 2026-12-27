@@ -9,5 +9,6 @@ android/.gradle/
 android/local.properties
 android/.idea/
 android/app/src/main/assets/public/
+.internal-sources.json
 .DS_Store
 .vscode/

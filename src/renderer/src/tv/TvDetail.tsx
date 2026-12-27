@@ -46,12 +46,11 @@ export function TvDetail(): JSX.Element {
           }
           setResolvingStatic(true)
           const hit = await resolveStaticVod(seed)
+          if (!alive) return
           setResolvingStatic(false)
           if (!hit) {
-            if (alive) {
-              setError('暂时没在片源里找到这部片，稍后再试')
-              setLoading(false)
-            }
+            setError('暂时没在片源里找到这部片，可以点重试或返回')
+            setLoading(false)
             return
           }
           sid = hit.siteId
@@ -97,6 +96,7 @@ export function TvDetail(): JSX.Element {
         if (base) setDetail((prev) => (prev ? { ...prev } : prev))
       } catch (err) {
         if (alive) {
+          setResolvingStatic(false)
           setError((err as Error).message || '读取影片详情失败')
           setLoading(false)
         }
@@ -112,10 +112,11 @@ export function TvDetail(): JSX.Element {
   const lines = detail?.lines?.filter((l) => l.episodes?.length) ?? []
   const activeLine = lines[lineIdx] ?? lines[0]
   const episodes = activeLine?.episodes ?? []
+  const playable = lines.length > 0 && episodes.length > 0
 
   useEffect(() => {
-    if (!loading && !error) focusFirstTv()
-  }, [loading, error])
+    if (!loading) focusFirstTv()
+  }, [loading])
 
   const goPlay = (li = lineIdx, ei = epIdx): void => {
     if (!detail) return
@@ -125,6 +126,12 @@ export function TvDetail(): JSX.Element {
     navigate(
       `/play/${encodeURIComponent(detail.siteId)}/${encodeURIComponent(detail.vodId)}/${realLine}/${realEp}?n=${encodeURIComponent(detail.name)}`
     )
+  }
+
+  const goBack = (): void => {
+    const idx = Number((window.history.state as { idx?: number } | null)?.idx ?? 0)
+    if (idx > 0) navigate(-1)
+    else navigate('/', { replace: true })
   }
 
   const title = detail?.name || seed?.name || '影片详情'
@@ -147,7 +154,7 @@ export function TvDetail(): JSX.Element {
       <div className="tv-detail-shade" />
 
       <div className="tv-detail-top">
-        <button type="button" className="tv-btn small" data-tv-focus onClick={() => navigate(-1)}>
+        <button type="button" className="tv-btn small" data-tv-focus onClick={goBack}>
           <Icon name="chevron-left" size={20} />
           <span>返回</span>
         </button>
@@ -156,7 +163,7 @@ export function TvDetail(): JSX.Element {
       {loading || resolvingStatic ? (
         <div className="tv-loading tv-detail-loading">
           <span className="spin" />
-          <p>{resolvingStatic ? '正在片源里查找这部片…' : '正在读取影片信息…'}</p>
+          <p>{resolvingStatic ? `正在查找《${title}》的播放源…` : '正在读取影片信息…'}</p>
         </div>
       ) : null}
 
@@ -167,7 +174,7 @@ export function TvDetail(): JSX.Element {
             <button type="button" className="tv-btn primary" data-tv-focus data-tv-default="1" onClick={() => setReloadTick((n) => n + 1)}>
               重试
             </button>
-            <button type="button" className="tv-btn" data-tv-focus onClick={() => navigate(-1)}>
+            <button type="button" className="tv-btn" data-tv-focus onClick={goBack}>
               返回
             </button>
           </div>
@@ -204,10 +211,20 @@ export function TvDetail(): JSX.Element {
             ) : null}
 
             <div className="tv-detail-actions">
-              <button type="button" className="tv-btn primary" data-tv-focus data-tv-default="1" onClick={() => goPlay()}>
+              <button
+                type="button"
+                className="tv-btn primary"
+                data-tv-focus
+                data-tv-default={playable ? '1' : undefined}
+                disabled={!playable}
+                onClick={() => goPlay()}
+              >
                 <Icon name="play" size={22} />
                 <span>{epIdx > 0 || lineIdx > 0 ? '继续播放' : '立即播放'}</span>
               </button>
+              {!playable && !loading && !resolvingStatic ? (
+                <p className="tv-detail-nolines">当前片源没有返回可播放线路，请返回换一个片源或稍后重试。</p>
+              ) : null}
             </div>
 
             {lines.length > 1 ? (

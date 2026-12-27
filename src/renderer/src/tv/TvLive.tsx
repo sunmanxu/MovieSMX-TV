@@ -19,6 +19,16 @@ function isRealChannel(c: LiveChannel): boolean {
   return true
 }
 
+const LIVE_CAT_KEY = 'mx.tv.liveCat'
+
+function readLiveCat(): string {
+  try {
+    return sessionStorage.getItem(LIVE_CAT_KEY) ?? ''
+  } catch {
+    return ''
+  }
+}
+
 function buildGroups(raw: LiveGroup[]): { name: string; channels: LiveChannel[] }[] {
   const map = new Map<string, LiveChannel[]>()
   const seen = new Set<string>()
@@ -41,7 +51,7 @@ function buildGroups(raw: LiveGroup[]): { name: string; channels: LiveChannel[] 
 export function TvLive(): JSX.Element {
   const navigate = useNavigate()
   const [groups, setGroups] = useState<LiveGroup[]>([])
-  const [selected, setSelected] = useState('')
+  const [selected, setSelected] = useState(readLiveCat)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [refreshTick, setRefreshTick] = useState(0)
@@ -72,6 +82,16 @@ export function TvLive(): JSX.Element {
   useEffect(() => {
     if (cats.length && !cats.some((c) => c.name === selected)) setSelected(cats[0].name)
   }, [cats, selected])
+
+  // 记住最后停留的直播分类，从直播播放页返回时仍停留在原来的分类
+  useEffect(() => {
+    if (!selected) return
+    try {
+      sessionStorage.setItem(LIVE_CAT_KEY, selected)
+    } catch {
+      /* ignore */
+    }
+  }, [selected])
 
   useEffect(() => {
     if (!loading) focusFirstTv()
@@ -115,7 +135,7 @@ export function TvLive(): JSX.Element {
                 type="button"
                 className={`tv-live-cat${active?.name === c.name ? ' active' : ''}`}
                 data-tv-focus
-                data-tv-default={c === cats[0] ? '1' : undefined}
+                data-tv-default={c.name === active?.name ? '1' : undefined}
                 onClick={() => setSelected(c.name)}
               >
                 <span>{c.name}</span>

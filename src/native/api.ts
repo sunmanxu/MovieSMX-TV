@@ -107,6 +107,7 @@ function buildApi(): Window['api'] {
       svc.search(wd, (bundles) => {
         for (const fn of searchListeners) fn(streamId ?? '', bundles)
       }),
+    quickSearch: async (wd: string) => svc.quickSearch(wd),
     onSearchChunk: (fn: (streamId: string, bundles: VodBundle[]) => void) => {
       searchListeners.add(fn)
       return () => searchListeners.delete(fn)
@@ -297,6 +298,7 @@ function buildApi(): Window['api'] {
 
     diagnostics: {
       siteHealth: async () => diag.siteHealth(),
+      runtimeStatus: async () => diag.runtimeProbe(),
       cacheInfo: async () => diag.cacheInfo(),
       clearCaches: async () => diag.clearAppCaches(),
       crashList: async () => diag.listCrashLog(),

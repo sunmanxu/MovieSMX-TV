@@ -5,6 +5,7 @@ import Hls from 'hls.js'
 import type { LiveChannel } from '@shared/types'
 import { Icon } from '@/components/Icon'
 import { makeNativeLoader } from '@/lib/hlsLoader'
+import { focusFirstTv } from './tvFocus'
 
 interface LiveState {
   channel?: LiveChannel
@@ -27,6 +28,7 @@ export function TvLivePlayer(): JSX.Element {
   const [status, setStatus] = useState<'loading' | 'ok' | 'error'>('loading')
   const [error, setError] = useState('')
   const [hud, setHud] = useState('')
+  const [reloadTick, setReloadTick] = useState(0)
   const stageRef = useRef<HTMLDivElement>(null)
   const artRef = useRef<Artplayer | null>(null)
   const hudTimer = useRef(0)
@@ -144,10 +146,18 @@ export function TvLivePlayer(): JSX.Element {
       }
       artRef.current = null
     }
-  }, [current.url])
+  }, [current.url, reloadTick])
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
+      if (e.defaultPrevented) return
+      if (e.key === 'Enter' || e.key === ' ' || e.key === 'MediaPlayPause') {
+        e.preventDefault()
+        if (status === 'error') {
+          setReloadTick((n) => n + 1)
+          return
+        }
+      }
       const art = artRef.current
       if (!art) return
       const video = (art as unknown as { video?: HTMLVideoElement }).video
@@ -167,19 +177,28 @@ export function TvLivePlayer(): JSX.Element {
         if (video) video.volume = v
         flash(`音量 ${Math.round(v * 100)}%`)
       } else if (e.key === 'Enter' || e.key === ' ' || e.key === 'MediaPlayPause') {
-        e.preventDefault()
         art.toggle()
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [channels, current])
+  }, [channels, current, status])
+
+  const goBack = (): void => {
+    const idx = Number((window.history.state as { idx?: number } | null)?.idx ?? 0)
+    if (idx > 0) navigate(-1)
+    else navigate('/live', { replace: true })
+  }
+
+  useEffect(() => {
+    if (status === 'error') focusFirstTv()
+  }, [status])
 
   return (
     <div className="tv-live-player">
       <div className="tv-live-stage" ref={stageRef} />
       <div className="tv-live-top">
-        <button type="button" className="tv-live-back" onClick={() => navigate('/live')} aria-label="返回直播列表">
+        <button type="button" className="tv-live-back" onClick={goBack} aria-label="返回直播列表">
           <Icon name="chevron-left" size={26} />
         </button>
         <div className="tv-live-title">
@@ -197,7 +216,13 @@ export function TvLivePlayer(): JSX.Element {
       {status === 'error' ? (
         <div className="tv-live-status error">
           <span>{error || '直播播放失败'}</span>
-          <button type="button" className="tv-btn small" onClick={() => setCurrent({ ...current })}>
+          <button
+            type="button"
+            className="tv-btn small"
+            data-tv-focus
+            data-tv-default="1"
+            onClick={() => setReloadTick((n) => n + 1)}
+          >
             重试
           </button>
         </div>

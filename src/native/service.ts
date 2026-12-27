@@ -13,7 +13,7 @@ import type {
   VodDetail
 } from '@shared/types'
 import { CURATED, curatedRank } from '@shared/curated'
-import { detailSite, fetchText, listClasses, listSite, searchSite, searchSiteFast } from './cms'
+import { detailSite, fetchText, listClasses, listSite, looksLikeMaccmsXml, searchSite, searchSiteFast } from './cms'
 import { clearM3uCache, looksLikeM3u, m3uClasses, m3uDetail, m3uList, m3uSearch, validateM3uText } from './m3u'
 import { catPawSites, catPawWebsiteUrl, clearJsCache, prepareCatPawBundle, runtimeClasses, runtimeDetail, runtimeList, runtimePlay, runtimeSearch } from './runtime'
 import { loadSubText } from './subtext'
@@ -23,6 +23,9 @@ import { PRESET_CCTV, PRESET_LIVE, PRESET_SITES } from './preset'
 import { byRank, rankOf } from './siteRank'
 import { followsStore, getSettings, libStore, newId, subsStore } from './stores'
 import { addPrivateFavorite, filterHiddenSubs, isPrivateModeActive, recordPrivateHistory } from './privacy'
+import { decodeConfigPayload } from './configDecode'
+import { normalizeHtmlRules } from './htmlRules'
+import { absoluteRuntimeUrl, setSpiderPeerResolver, spiderRuntimeStatus } from './spider'
 
 /* -------------------------------------------------------------- 订阅管理 */
 
@@ -35,13 +38,24 @@ interface TvBoxSite {
   enabled?: boolean
   ext?: unknown
   jar?: string
+  spider?: string
+  rules?: unknown
+  header?: unknown
 }
 
 interface TvBoxConfig {
   sites?: TvBoxSite[]
-  lives?: { name?: string; url?: string }[]
+  lives?: ({ name?: string; url?: string } | string)[]
   urls?: unknown
   repos?: unknown
+  storeHouse?: unknown
+  depots?: unknown
+  spider?: unknown
+  api?: unknown
+  name?: unknown
+  key?: unknown
+  list?: unknown
+  class?: unknown
 }
 
 function shortHash(s: string): string {
@@ -96,22 +110,64 @@ function parseLooseJson(text: string): unknown {
   return JSON.parse(out)
 }
 
-function extOf(s: TvBoxSite): string | undefined {
-  if (s.ext === undefined || s.ext === null || s.ext === '') return undefined
-  return typeof s.ext === 'string' ? s.ext : JSON.stringify(s.ext)
-}
-
 function resolveRefUrl(ref: string, base?: string): string {
   const t = ref.trim()
-  if (/^https?:\/\//i.test(t) || !base) return t
-  if (/^content:\/\//i.test(t) && !/^https?:\/\//i.test(base)) return t
+  if (!t) return t
+  if (/^https?:\/\//i.test(t) || /^content:\/\//i.test(t)) return t
   if (/^[a-z]:[\\/]/i.test(t)) return t
+  if (/^[a-z][a-z0-9+.-]*:/i.test(t)) return t
+  if (!base) return t
+  if (/^content:\/\//i.test(base)) return t
+  if (!/^https?:\/\//i.test(base)) return t
   try {
-    if (/^https?:\/\//i.test(base)) return new URL(t, base).toString()
+    return new URL(t, base).toString()
   } catch {
-    /* ignore */
+    return t
   }
-  return t
+}
+
+/** TVBox 里写相对路径的 api 很常见，按订阅地址补全；csp_/cat:/drpy: 等规则标识保持原样 */
+function resolveSiteApi(apiRaw: string, base?: string): string {
+  if (!apiRaw) return apiRaw
+  if (/^(?:csp_|cat:|drpy|js:|xbpq|catpaw:)/i.test(apiRaw)) return apiRaw
+  if (/^[a-z][a-z0-9+.-]*:/i.test(apiRaw) || /^[a-z]:[\\/]/i.test(apiRaw)) return apiRaw
+  if (!base || !/^https?:\/\//i.test(base)) return apiRaw
+  try {
+    return new URL(apiRaw, base).toString()
+  } catch {
+    return apiRaw
+  }
+}
+
+/** 解析 TVBox 站点的 ext：支持相对路径、ext 对象里的相对字段，以及 a$$$b 这种多段拼接 */
+function extOf(s: TvBoxSite, baseUrl?: string, apiRaw?: string): string | undefined {
+  const raw = s.ext
+  if (raw === undefined || raw === null || raw === '') return undefined
+  if (typeof raw === 'string') {
+    let ext = raw
+    const isDrpy = /^csp_(?:drpy|hipy)/i.test(apiRaw ?? '') || /drpy/i.test(apiRaw ?? '')
+    if (/^\.{1,2}\//.test(ext.trim())) ext = resolveRefUrl(ext, baseUrl)
+    else if (isDrpy && !ext.trimLeft().startsWith('{') && !/\b(?:function|=>|var |let |const |class )\b/.test(ext)) {
+      ext = resolveRefUrl(ext, baseUrl)
+    } else if (ext.includes('$$$')) {
+      ext = ext
+        .split('$$$')
+        .map((part) => (/^\.{1,2}\//.test(part.trim()) ? resolveRefUrl(part.trim(), baseUrl) : part))
+        .join('$$$')
+    }
+    return ext
+  }
+  if (typeof raw === 'object') {
+    const copy: Record<string, unknown> = { ...(raw as Record<string, unknown>) }
+    for (const field of ['json', 'url', 'rule', 'config', 'commonConfig', 'token', 'ext']) {
+      const val = copy[field]
+      if (typeof val === 'string' && /^\.{1,2}\//.test(val.trim()) && baseUrl) {
+        copy[field] = resolveRefUrl(val.trim(), baseUrl)
+      }
+    }
+    return JSON.stringify(copy)
+  }
+  return String(raw)
 }
 
 /** 第三方 TVBox 配置里的站点类型映射到 MovieSMX 的站点类型 */
@@ -124,64 +180,156 @@ function siteKindOf(s: TvBoxSite, api: string): Site['kind'] {
   return undefined
 }
 
-function toSites(raw: TvBoxSite[] | undefined, stamp: number, baseUrl?: string): Site[] {
+function headerOf(s: TvBoxSite): string | undefined {
+  if (!s.header || typeof s.header !== 'object' || Array.isArray(s.header)) return undefined
+  const out: Record<string, string> = {}
+  for (const [k, v] of Object.entries(s.header as Record<string, unknown>)) {
+    if (typeof v === 'string' && v.trim()) out[k] = v
+  }
+  return Object.keys(out).length ? JSON.stringify(out) : undefined
+}
+
+function htmlRulesOf(s: TvBoxSite): string | undefined {
+  let raw: unknown = s.rules
+  if (raw === undefined || raw === null) {
+    const ext = s.ext
+    if (ext && typeof ext === 'object' && !Array.isArray(ext)) raw = (ext as Record<string, unknown>).rules
+  }
+  const rules = normalizeHtmlRules(raw)
+  return rules ? JSON.stringify(rules) : undefined
+}
+
+/** 第三方配置里的站点：补全相对地址、识别 Python / Java Spider / 网页规则，并给 id 加订阅前缀防冲突 */
+function toSites(
+  raw: TvBoxSite[] | undefined,
+  stamp: number,
+  baseUrl?: string,
+  rootSpiderRaw?: string
+): Site[] {
   const out: Site[] = []
+  const scope = shortHash(baseUrl || 'config')
+  const usedIds = new Set<string>()
+  const rootSpider = rootSpiderRaw ? absoluteRuntimeUrl(String(rootSpiderRaw), baseUrl || '') : ''
+  const makeId = (key: string, api: string): string => {
+    const base = `${scope}_${key || shortHash(api)}`
+    let id = base
+    let n = 2
+    while (usedIds.has(id)) id = `${base}_${n++}`
+    usedIds.add(id)
+    return id
+  }
   for (const s of raw ?? []) {
+    if (!s || typeof s !== 'object') continue
     const apiRaw = String(s.api ?? '').trim()
     const name = String(s.name ?? s.key ?? '').trim()
     if (!name && !apiRaw) continue
-    const key = String(s.key ?? '').trim() || name || apiRaw
-    const ext = extOf(s)
-    const lower = `${s.kind ?? ''} ${s.type ?? ''} ${apiRaw} ${s.jar ?? ''}`.toLowerCase()
-    const siteBase = {
-      id: key || newId('s'),
+    const key = String(s.key ?? '').trim() || name || apiRaw || `site_${out.length}`
+    const apiResolved = resolveSiteApi(apiRaw, baseUrl)
+    const ext = extOf(s, baseUrl, apiResolved)
+    const header = headerOf(s)
+    const rules = htmlRulesOf(s)
+    const declaredType = Number(s.type)
+    const lower = `${s.kind ?? ''} ${s.type ?? ''} ${apiResolved} ${s.jar ?? ''}`.toLowerCase()
+    const jarResolved = s.jar ? absoluteRuntimeUrl(String(s.jar), baseUrl || '') : ''
+    const id = makeId(key, apiResolved || apiRaw)
+    const siteBase: Site = {
+      id,
       name: name || '未命名站点',
+      api: apiResolved || apiRaw,
       enabled: s.enabled !== false,
       ...(ext ? { ext } : {}),
+      ...(header ? { header } : {}),
       syncedAt: stamp
     }
-    // 1. HTTP(S) / content 直连：CMS / M3U / JS
-    if (/^https?:\/\//i.test(apiRaw) || /^content:\/\//i.test(apiRaw)) {
-      const api = apiRaw
-      const kind = siteKindOf(s, api)
-      // bili 适配安卓暂未做成独立播放链路，仍保留给后续扩展；M3U / JS 走新解析
-      out.push({ ...siteBase, api, ...(kind ? { kind } : {}) })
+    const unsupported = (reason: string): void => {
+      out.push({
+        ...siteBase,
+        enabled: false,
+        disabledReason: reason,
+        ...(ext ? { ext } : {})
+      })
+    }
+
+    // 0. 网页规则站：type 1 + rules 选择器（也有不带 type 只写 rules 的）
+    if (rules && (!apiResolved || /^https?:\/\//i.test(apiResolved))) {
+      if (/\{(?:wd|kw|key|keyword)\}/i.test(apiRaw)) {
+        out.push({ ...siteBase, api: apiRaw, kind: 'html', rules, ...(baseUrl ? { configUrl: baseUrl } : {}) })
+        continue
+      }
+      out.push({ ...siteBase, kind: 'html', rules, ...(baseUrl ? { configUrl: baseUrl } : {}) })
       continue
     }
-    // 2. csp_* / cat: / drpy / js: / xbpq
-    if (/^(?:csp_|cat:|drpy|js:|xbpq)/i.test(apiRaw) || lower.includes('xbpq')) {
-      const extStr = typeof s.ext === 'string' ? resolveRefUrl(s.ext, baseUrl) : ext
+
+    // 1. Python 规则源：TV 端没有内置 Python 运行时，保留并标注原因
+    if (
+      /\.py(?:[?#]|$)/i.test(apiRaw) ||
+      /\.py(?:[?#]|$)/i.test(apiResolved) ||
+      /^py_/i.test(key) ||
+      /^py_/i.test(apiRaw)
+    ) {
+      unsupported('Python 规则源（TV 端暂无 Python 运行时，已自动跳过）')
+      continue
+    }
+
+    // 2. HTTP(S) 直连：CMS / M3U / JS
+    if (/^https?:\/\//i.test(apiResolved)) {
+      const kind = siteKindOf(s, apiResolved)
+      out.push({ ...siteBase, api: apiResolved, ...(kind ? { kind } : {}) })
+      continue
+    }
+
+    // 3. csp_*：XBPQ 配置 / drpy JS / CatPaw 服务包 / Java Spider / 其它专用 csp_
+    if (/^(?:csp_|cat:|drpy|js:|xbpq)/i.test(apiResolved) || lower.includes('xbpq')) {
+      const extStr = ext
       if (lower.includes('xbpq') || lower.includes('xbiu')) {
         out.push({ ...siteBase, api: `xbpq://${encodeURIComponent(key)}`, kind: 'xbpq', ...(extStr ? { ext: extStr } : {}) })
         continue
       }
-      if (lower.includes('catpaw') || /cat:node/i.test(apiRaw)) {
+      if (lower.includes('catpaw') || /cat:node/i.test(apiResolved)) {
         if (extStr && /\.m?js(?:\.md5)?(?:[?#]|$)/i.test(extStr)) {
           out.push({ ...siteBase, api: extStr, kind: 'drpy' })
+        } else {
+          unsupported('CatPaw/Node 规则源（当前配置没有可直接导入的 JS 入口）')
         }
         continue
       }
       if (lower.includes('drpy') || lower.includes('hipy') || /\.m?js(?:[?#]|$)/i.test(extStr ?? '')) {
         if (extStr && /^https?:\/\//i.test(extStr)) {
           out.push({ ...siteBase, api: extStr, kind: 'drpy' })
+        } else {
+          unsupported('drpy 规则源（缺少可访问的 JS 脚本地址）')
         }
         continue
       }
-      // jar / 专用 Java 爬虫没有对应运行环境，跳过
-      continue
-    }
-    // 3. 相对地址（M3U / JS / 单接口路径）：按订阅所在地址补全
-    if (baseUrl && !/^[a-z][a-z0-9+.-]*:/i.test(apiRaw) && !/^[a-z]:[\\/]/i.test(apiRaw)) {
-      const api = resolveRefUrl(apiRaw, baseUrl)
-      if (/^https?:\/\//i.test(api) || /^content:\/\//i.test(api)) {
-        const kind = siteKindOf(s, api) ?? (/\.m?js(?:[?#]|$)/i.test(apiRaw) ? 'drpy' : undefined)
-        out.push({ ...siteBase, api, ...(kind ? { kind } : {}) })
+      // Java Spider：csp_ 接口 + 根级 spider 或站点级 jar
+      if (/^csp_/i.test(apiResolved) && (rootSpider || jarResolved || s.jar)) {
+        out.push({
+          ...siteBase,
+          api: apiResolved,
+          kind: 'jar',
+          runtimeKey: key,
+          spider: rootSpider || jarResolved,
+          ...(jarResolved ? { jar: jarResolved } : {}),
+          ...(baseUrl ? { configUrl: baseUrl } : {}),
+          ...(header ? { header } : {})
+        })
         continue
       }
+      unsupported(
+        /^csp_/i.test(apiResolved)
+          ? 'Java Spider 站点缺少 spider/jar 配置，无法初始化'
+          : '暂不支持该类型的 TVBox 站点'
+      )
+      continue
     }
-    // 4. 猫源虚拟站点
+
+    // 4. 猫源生成的 catpaw://（从备份恢复时出现）
     if (/^catpaw:\/\//i.test(apiRaw)) {
       out.push({ ...siteBase, api: apiRaw, kind: 'catpaw' })
+      continue
+    }
+    if (declaredType === 3) {
+      unsupported('TVBox Spider 站点格式不受支持')
     }
   }
   return out
@@ -214,6 +362,7 @@ function singleApiSite(url: string, name: string | undefined, stamp: number): Si
     id: singleApiSiteId(url),
     name: name?.trim() || hostOf(url) || '苹果CMS站点',
     api: url,
+    kind: 'cms',
     enabled: true,
     syncedAt: stamp
   }
@@ -221,23 +370,46 @@ function singleApiSite(url: string, name: string | undefined, stamp: number): Si
 
 function isSingleApiJson(json: unknown): boolean {
   if (!json || typeof json !== 'object' || Array.isArray(json)) return false
-  const j = json as { code?: unknown; msg?: unknown; list?: unknown; page?: unknown; total?: unknown }
+  const j = json as TvBoxConfig & { code?: unknown; msg?: unknown; page?: unknown; total?: unknown }
+  if (j.sites != null || j.lives != null || j.urls != null || j.storeHouse != null || j.depots != null) return false
+  if (Array.isArray(j.list) || Array.isArray(j.class)) return true
   if (j.code === 1 && Array.isArray(j.list)) return true
   return j.code === 1 && 'msg' in j && (typeof j.page === 'number' || typeof j.total === 'number')
 }
 
 function repoEntries(json: TvBoxConfig): { url: string; name?: string }[] {
   const out: { url: string; name?: string }[] = []
-  for (const key of ['urls', 'repos'] as const) {
+  for (const key of ['urls', 'repos', 'storeHouse', 'depots'] as const) {
     const val = json[key]
     const arr = Array.isArray(val) ? val : typeof val === 'string' ? [val] : []
     for (const item of arr) {
-      if (typeof item === 'string' && item.trim()) out.push({ url: item.trim() })
-      else if (item && typeof item === 'object') {
-        const o = item as { url?: unknown; name?: unknown; title?: unknown }
-        if (typeof o.url === 'string' && o.url.trim()) {
-          out.push({ url: o.url.trim(), name: typeof o.name === 'string' ? o.name : typeof o.title === 'string' ? o.title : undefined })
+      if (typeof item === 'string' && item.trim()) {
+        const u = item.trim()
+        if (u.includes('/') || /^https?:\/\//i.test(u)) out.push({ url: u })
+      } else if (item && typeof item === 'object') {
+        const o = item as {
+          url?: unknown
+          sourceUrl?: unknown
+          api?: unknown
+          name?: unknown
+          sourceName?: unknown
+          title?: unknown
         }
+        const rawUrl = [o.url, o.sourceUrl, o.api].find((v) => typeof v === 'string' && v.trim()) as string | undefined
+        if (!rawUrl) continue
+        const u = rawUrl.trim()
+        if (
+          !/^https?:\/\//i.test(u) &&
+          !u.startsWith('//') &&
+          !u.startsWith('/') &&
+          !u.startsWith('./') &&
+          !u.startsWith('../') &&
+          !/^[^\s]+\.[a-zA-Z0-9]{1,8}(?:[?#].*)?$/.test(u)
+        ) {
+          continue
+        }
+        const nm = [o.name, o.sourceName, o.title].find((v) => typeof v === 'string' && v.trim()) as string | undefined
+        out.push({ url: u, name: nm?.trim() })
       }
     }
   }
@@ -264,7 +436,7 @@ async function parseConfigBody(
   visited: Set<string>,
   repoName?: string
 ): Promise<{ sites: Site[]; live: { name: string; url: string }[]; singleApi: boolean }> {
-  const body = cleanUrlText(text)
+  const body = decodeConfigPayload(cleanUrlText(text), sourceUrl)
   if (!body) {
     throw new Error('这个地址返回的内容是空的，可能接口已经失效或需要验证，换一个接口地址试试')
   }
@@ -285,17 +457,44 @@ async function parseConfigBody(
       singleApi: false
     }
   }
+  // 苹果CMS XML 接口（provide/vod/at/xml）直接当单接口站点导入
+  if (looksLikeMaccmsXml(body)) {
+    if (!/^https?:\/\//i.test(sourceUrl)) {
+      throw new Error('这个 XML 接口需要填写完整的 http(s) 接口地址，不能只粘贴本地文件内容')
+    }
+    return {
+      sites: [singleApiSite(sourceUrl, repoName, stamp)],
+      live: [],
+      singleApi: true
+    }
+  }
   if (body.startsWith('<')) {
     throw new Error('这个地址返回的是网页（HTML），不是订阅配置 JSON 或 M3U 播放列表；可能地址失效，或者把网站首页填进来了')
   }
-  let json: TvBoxConfig
+  let parsedJson: unknown
   try {
-    json = parseLooseJson(body) as TvBoxConfig
+    parsedJson = parseLooseJson(body)
   } catch {
     throw new Error('这个地址返回的内容不是有效的 JSON / M3U 配置，可能不是订阅接口，或者内容已经损坏')
   }
-  if (!json || typeof json !== 'object' || Array.isArray(json)) {
-    throw new Error('这个配置格式不对：最外层应该是一个 JSON 对象')
+  let json: TvBoxConfig
+  if (Array.isArray(parsedJson)) {
+    json = { sites: parsedJson as TvBoxSite[] }
+  } else if (parsedJson && typeof parsedJson === 'object') {
+    json = parsedJson as TvBoxConfig
+  } else {
+    throw new Error('这个配置格式不对：最外层应该是一个 JSON 对象或 sites 数组')
+  }
+  // 单站点对象：{ key/name, api, ... } 自动包成 sites 数组
+  if (
+    json.sites == null &&
+    json.urls == null &&
+    json.storeHouse == null &&
+    json.depots == null &&
+    typeof json.api === 'string' &&
+    (typeof json.name === 'string' || typeof json.key === 'string')
+  ) {
+    json = { sites: [json as unknown as TvBoxSite] }
   }
   const repos = repoEntries(json)
   if (repos.length) {
@@ -313,7 +512,7 @@ async function parseConfigBody(
         const prefix = repo.name?.trim()
         for (const s of child.sites) {
           const site = prefix && !s.name.startsWith(prefix) ? { ...s, name: `${prefix} · ${s.name}` } : s
-          if (!sites.some((x) => x.api === site.api)) sites.push(site)
+          if (!sites.some((x) => x.api === site.api && x.name === site.name)) sites.push(site)
         }
         for (const l of child.live) if (!liveMap.has(l.url)) liveMap.set(l.url, l)
       } catch (err) {
@@ -326,15 +525,23 @@ async function parseConfigBody(
     return { sites, live: [...liveMap.values()], singleApi: false }
   }
   if (Array.isArray(json.sites) && json.sites.length > 0) {
-    const sites = toSites(json.sites, stamp, sourceUrl)
-    if (!sites.length) throw new Error('这个配置里没有可用的站点（sites 里没有可识别的接口或脚本地址）')
-    return {
-      sites,
-      live: (json.lives ?? [])
-        .filter((l) => typeof l.url === 'string')
-        .map((l) => ({ name: l.name ?? '直播源', url: l.url as string })),
-      singleApi: false
+    const rootSpider =
+      typeof json.spider === 'string' ? json.spider : typeof json.spider === 'number' ? String(json.spider) : ''
+    const sites = toSites(json.sites, stamp, sourceUrl, rootSpider)
+    if (!sites.length) {
+      throw new Error(
+        '这个配置里没有可用的站点（sites 里没有可识别的接口、脚本、Java Spider、网页规则或 M3U 地址）'
+      )
     }
+    const rawLives = json.lives ?? []
+    const live = (Array.isArray(rawLives) ? rawLives : [rawLives])
+      .map((l) => {
+        if (typeof l === 'string') return { name: '直播源', url: l.trim() }
+        if (l && typeof l === 'object' && typeof l.url === 'string') return { name: l.name ?? '直播源', url: l.url }
+        return null
+      })
+      .filter((l): l is { name: string; url: string } => Boolean(l && l.url))
+    return { sites, live, singleApi: false }
   }
   if (/^https?:\/\//i.test(sourceUrl) && isSingleApiJson(json)) {
     return { sites: [singleApiSite(sourceUrl, repoName, stamp)], live: [], singleApi: true }
@@ -479,7 +686,11 @@ export async function syncSub(id: string): Promise<Subscription> {
       loaded = await loadSubscription(sub.url, sub.name, stamp)
     }
     const old = new Map(sub.sites.map((s) => [s.api, s]))
-    const sites = loaded.sites.map((s) => ({ ...s, id: old.get(s.api)?.id ?? s.id }))
+    const oldNamed = new Map(sub.sites.map((s) => [`${s.api}|${s.name}`, s]))
+    const sites = loaded.sites.map((s) => ({
+      ...s,
+      id: oldNamed.get(`${s.api}|${s.name}`)?.id ?? old.get(s.api)?.id ?? s.id
+    }))
     const next: Subscription = {
       ...sub,
       sites,
@@ -545,8 +756,23 @@ function isCms(site: Site): boolean {
 }
 
 function isScriptSite(site: Site): boolean {
-  return site.kind === 'drpy' || site.kind === 'catvod' || site.kind === 'xbpq' || site.kind === 'catpaw'
+  return (
+    site.kind === 'drpy' ||
+    site.kind === 'catvod' ||
+    site.kind === 'xbpq' ||
+    site.kind === 'catpaw' ||
+    site.kind === 'jar' ||
+    site.kind === 'html'
+  )
 }
+
+/** Java Spider 需要同一订阅里的全部 jar 站点一起初始化 */
+setSpiderPeerResolver((site) => {
+  const sub = subsStore.get().find((s) => s.sites.some((x) => x.id === site.id))
+  if (!sub) return [site]
+  const peers = sub.sites.filter((s) => s.kind === 'jar')
+  return peers.length ? peers : [site]
+})
 
 async function listClassesAny(site: Site): Promise<{ id: string; pid: string; name: string }[]> {
   if (site.kind === 'm3u') return m3uClasses(site)
@@ -1344,6 +1570,65 @@ export async function search(
   return bundleOf(all)
 }
 
+const quickCache = new Map<string, { at: number; data: VodBundle[] }>()
+const quickInflight = new Map<string, Promise<VodBundle[]>>()
+
+/** 快速搜索：片单/内置条目点开时用来找可用条目，单站最多等 4.2 秒，总时长封顶 4.5 秒。
+ *  全量 search 要等所有慢站超时（最坏十几秒），点一张内置卡片会像卡住一样。 */
+export function quickSearch(wd: string): Promise<VodBundle[]> {
+  const keyword = cleanSearchKeyword(wd)
+  if (!keyword) return Promise.resolve([])
+  const cacheKey = nameKey(keyword)
+  const hit = quickCache.get(cacheKey)
+  if (hit && Date.now() - hit.at < 45_000) return Promise.resolve(hit.data)
+  const running = quickInflight.get(cacheKey)
+  if (running) return running
+  const target = nameKey(keyword)
+  const job = new Promise<VodBundle[]>((resolve) => {
+    const sites = activeSites()
+    if (!sites.length) {
+      resolve([])
+      return
+    }
+    const all: Vod[] = []
+    let left = sites.length
+    let done = false
+    let timer = 0
+    const finish = (): void => {
+      if (done) return
+      done = true
+      if (timer) window.clearTimeout(timer)
+      const out = bundleOf(all.slice())
+      // 只缓存搜到了的结果；空结果点重试会重新查，不会立刻又被空缓存打回
+      if (out.length) {
+        if (quickCache.size > 80) quickCache.delete(quickCache.keys().next().value as string)
+        quickCache.set(cacheKey, { at: Date.now(), data: out })
+      }
+      quickInflight.delete(cacheKey)
+      resolve(out)
+    }
+    timer = window.setTimeout(finish, 4500)
+    for (const site of sites) {
+      searchAnyFast(site, keyword, 4200)
+        .then((raw) => {
+          const list = raw.filter((v) => isSearchRelevant(v, keyword))
+          if (list.length) {
+            all.push(...list)
+            // 任意站已经返回同名条目就立刻交卷，不再等卡死的站点拖满 4.5 秒
+            if (list.some((v) => nameKey(v.name) === target)) finish()
+          }
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          left -= 1
+          if (left <= 0) finish()
+        })
+    }
+  })
+  quickInflight.set(cacheKey, job)
+  return job
+}
+
 /* ------------------------------------------------------------ 详情 / 播放 */
 
 /** 等一组候选里第一个真正带选集的详情，其余结果丢弃即可 */
@@ -1511,13 +1796,47 @@ export async function playPayload(siteId: string, vodId: string, hintName = ''):
 export async function otherSources(siteId: string, vodId: string, name: string): Promise<Vod[]> {
   const clean = name.trim()
   if (!clean) return []
-  try {
-    const bundles = await cached(`search:${nameKey(clean)}`, 5 * 60_000, () => search(clean))
-    const bundle = bundles.find((b) => nameKey(b.name) === nameKey(clean))
-    return (bundle?.items ?? []).filter((v) => !(v.siteId === siteId && v.vodId === vodId))
-  } catch {
-    return []
+  const sites = activeSites()
+  if (!sites.length) return []
+  const target = nameKey(clean)
+  const found: Vod[] = []
+  // 换片源需要搜“目前所有片源”：不能走 quickSearch（它命中一个同名就提前结束），
+  // 这里并行问全部启用站点，单站封顶 6 秒、总时长封顶 7 秒，避免慢站拖死界面。
+  await new Promise<void>((resolve) => {
+    let left = sites.length
+    let done = false
+    let timer = 0
+    const finish = (): void => {
+      if (done) return
+      done = true
+      if (timer) window.clearTimeout(timer)
+      resolve()
+    }
+    timer = window.setTimeout(finish, 7000)
+    for (const site of sites) {
+      searchAnyFast(site, clean, 6000)
+        .then((raw) => {
+          if (done) return
+          const exact = raw.filter((v) => nameKey(v.name) === target)
+          if (exact.length) found.push(...exact)
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          left -= 1
+          if (left <= 0) finish()
+        })
+    }
+  })
+  const seen = new Set<string>()
+  const out: Vod[] = []
+  for (const v of found) {
+    if (v.siteId === siteId && v.vodId === vodId) continue
+    const key = `${v.siteId}|${v.vodId}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(v)
   }
+  return out
 }
 
 /* ------------------------------------------------------------------ 片库 */
@@ -1671,6 +1990,43 @@ export function seedPreset(): void {
       syncedAt: stamp
     }
   ])
+}
+
+/**
+ * 工程版专属内置猫源：只有构建期通过 .internal-sources.json 注入了地址才生效。
+ * 公共发布构建里 __INTERNAL_CATPAW_URL__ 恒为空字符串，不会创建这个订阅。
+ */
+export async function ensureInternalCatPaw(): Promise<void> {
+  const url = typeof __INTERNAL_CATPAW_URL__ === 'string' ? __INTERNAL_CATPAW_URL__ : ''
+  if (!url) return
+  const existing = subsStore.get().find((s) => s.url === url)
+  if (existing) {
+    if (existing.enabled && existing.sites.length === 0) {
+      try {
+        await syncSub(existing.id)
+      } catch {
+        /* 错误已写入订阅，后续手动同步或下次启动会重试 */
+      }
+    }
+    return
+  }
+  const stamp = Date.now()
+  const sub: Subscription = {
+    id: newId('sub'),
+    name: '内置猫源 · 工程版',
+    url,
+    enabled: true,
+    sites: [],
+    live: [],
+    syncedAt: stamp,
+    sourceType: 'catpaw'
+  }
+  subsStore.update((list) => (list.some((s) => s.url === url) ? list : [...list, sub]))
+  try {
+    await syncSub(sub.id)
+  } catch {
+    /* syncSub 已把错误写进订阅，下次启动或手动同步会重试 */
+  }
 }
 
 

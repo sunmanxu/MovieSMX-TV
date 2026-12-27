@@ -1,25 +1,26 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { pinyin } from 'pinyin-pro'
 import qrcode from 'qrcode-generator'
 import type { VodBundle } from '@shared/types'
 import { CURATED } from '@shared/curated'
 import { Icon } from '@/components/Icon'
+import { loadSubs } from '@/store'
 import { focusFirstTv } from './tvFocus'
-import { listenTvVoice } from './tvVoice'
+import { cancelTvVoice, listenTvVoice } from './tvVoice'
 import { onTvSearchQrKeyword, startTvSearchQr, stopTvSearchQr } from './tvSearchQr'
 
 const RECENT_KEY = 'mx.recentSearch'
 const RECENT_MAX = 10
 const KEYS = [
-  '1', '2', '3', '4', '5', '6', '7', '8', '9', '0',
   'Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I', 'O', 'P',
   'A', 'S', 'D', 'F', 'G', 'H', 'J', 'K', 'L', '-',
   'Z', 'X', 'C', 'V', 'B', 'N', 'M', '·'
 ]
 
 const T9_KEYS: Array<{ key: string; letters: string }> = [
-  { key: '1', letters: '，。？！' },
+  { key: '1', letters: '' },
   { key: '2', letters: 'ABC' },
   { key: '3', letters: 'DEF' },
   { key: '4', letters: 'GHI' },
@@ -31,8 +32,6 @@ const T9_KEYS: Array<{ key: string; letters: string }> = [
 ]
 const T9_LETTERS: Record<string, string> = Object.fromEntries(T9_KEYS.map((k) => [k.key, k.letters]))
 const T9_CYCLE_MS = 1500
-
-const HOT_KEYWORDS = ['复仇者联盟5', '流浪地球2', '繁花', '庆余年2', '三体']
 
 const HOT_PICKS: Array<{ name: string; year: string; kind: string }> = [
   { name: '流浪地球2', year: '2023', kind: '电影 · 科幻' },
@@ -53,7 +52,7 @@ const HOT_PICKS: Array<{ name: string; year: string; kind: string }> = [
   { name: '隐秘的角落', year: '2020', kind: '剧集 · 悬疑' }
 ]
 
-type PadMode = 't9' | 'qwerty' | 'num'
+type PadMode = 't9' | 'qwerty'
 
 interface TitleEntry {
   name: string
@@ -167,10 +166,10 @@ export function TvSearch(): JSX.Element {
   const wd = params.get('wd') ?? ''
   const [draft, setDraft] = useState(wd)
   const [items, setItems] = useState<VodBundle[]>([])
-  const [loading, setLoading] = useState(false)
+  const [loading, setLoading] = useState(Boolean(wd))
   const [error, setError] = useState('')
   const [recent, setRecent] = useState<string[]>(readRecent)
-  const [padMode, setPadMode] = useState<PadMode>('t9')
+  const [padMode, setPadMode] = useState<PadMode>('qwerty')
   const [voiceBusy, setVoiceBusy] = useState(false)
   const [voiceTip, setVoiceTip] = useState('')
   const [qrOpen, setQrOpen] = useState(false)
@@ -188,17 +187,54 @@ export function TvSearch(): JSX.Element {
   const resultFocusRef = useRef('')
   const padRef = useRef<{ key: string; at: number; char: string } | null>(null)
   const qrOpenRef = useRef(false)
+  const qrReturnRef = useRef<HTMLElement | null>(null)
+  const qrRunRef = useRef(0)
   const qrCloseRef = useRef<HTMLButtonElement>(null)
   const qrTimerRef = useRef<number | null>(null)
+  const voiceLayerRef = useRef<HTMLDivElement>(null)
+  const voiceRafRef = useRef<number>(0)
+  const voiceTargetRef = useRef(0.08)
+  const voiceCurrentRef = useRef(0.08)
+  const voiceLastLevelRef = useRef(0)
+  const voiceRunRef = useRef(0)
+  const holdTimerRef = useRef<number | null>(null)
+  const holdFiredRef = useRef(false)
+  const wdRef = useRef(wd)
+  wdRef.current = wd
 
   useEffect(() => {
+    let alive = true
+    void loadSubs().catch(() => {
+      if (alive) {
+        /* 读取订阅源数量失败时按 0 个源显示，不影响搜索 */
+      }
+    })
+    return () => {
+      alive = false
+    }
+  }, [])
+
+  // 换关键词时把右侧滚动区拉回顶部，避免从底部结果回到上面时标题被裁掉
+  useEffect(() => {
+    const main = document.querySelector<HTMLElement>('.tv-search-main')
+    if (main) main.scrollTop = 0
     setDraft(wd)
+    if (wd.trim()) return
+    // 从结果页返回成空关键词时，组件不会重新挂载：把搜索面板重新展开并聚焦输入框
+    setDockOpen(true)
+    padRef.current = null
+    const t = window.setTimeout(() => inputRef.current?.focus({ preventScroll: true }), 60)
+    return () => window.clearTimeout(t)
   }, [wd])
 
   useEffect(() => {
     const t = window.setTimeout(() => {
       if (inputRef.current) inputRef.current.focus({ preventScroll: true })
-      else focusFirstTv()
+      else {
+        const inResults = resultRef.current?.querySelector<HTMLElement>('[data-tv-focus]')
+        if (inResults) inResults.focus({ preventScroll: true })
+        else focusFirstTv()
+      }
     }, 120)
     return () => window.clearTimeout(t)
   }, [])
@@ -225,7 +261,7 @@ export function TvSearch(): JSX.Element {
     }
   }, [])
 
-  const isLatinDraft = useMemo(() => /^[a-z0-9\s-]+$/i.test(draft.trim()), [draft])
+  const isLatinDraft = useMemo(() => /^[a-z0-9\s'-]+$/i.test(draft.trim()), [draft])
 
   const suggestions = useMemo<Suggestion[]>(() => {
     const q = draft.trim()
@@ -233,7 +269,7 @@ export function TvSearch(): JSX.Element {
     const lq = q.toLowerCase()
     const nq = normQ(q)
     const nqAscii = lq.replace(/[^a-z0-9]/g, '')
-    const latin = /^[a-z0-9]+$/.test(nqAscii) && /^[a-z0-9\s-]+$/i.test(q)
+    const latin = /^[a-z0-9]+$/.test(nqAscii) && /^[a-z0-9\s'-]+$/i.test(q)
     const out: Suggestion[] = []
     for (const item of pool) {
       const lower = item.name.toLowerCase()
@@ -263,17 +299,32 @@ export function TvSearch(): JSX.Element {
     return out.sort((a, b) => b.score - a.score).slice(0, 8)
   }, [draft, pool])
 
+  const focusFirstResultCard = (targetWd: string): void => {
+    const poster = resultRef.current?.querySelector<HTMLElement>('.tv-poster-card[data-tv-focus]')
+    const fallback = resultRef.current?.querySelector<HTMLElement>('[data-tv-focus]')
+    const first = poster ?? fallback
+    if (!first) return
+    // 焦点先落在加载中的结果页控件上时，不要提前标记为“已聚焦首张海报”，等结果回来再移一次
+    if (poster) resultFocusRef.current = targetWd
+    first.focus({ preventScroll: true })
+    if (poster) first.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'auto' })
+  }
+
   useEffect(() => {
     let alive = true
     if (!wd.trim()) {
       setItems([])
       setLoading(false)
       setError('')
+      resultFocusRef.current = ''
       return
     }
     setLoading(true)
     setError('')
     setSourceFilter('all')
+    // 换关键词时先清空上一轮结果，避免旧结果短暂挂在新标题下，也避免焦点落到即将被替换的旧卡片上
+    setItems([])
+    resultFocusRef.current = ''
     const streamId = `${Date.now()}-${Math.random()}`
     const off = window.api.onSearchChunk((sid, list) => {
       if (alive && sid === streamId) setItems(list)
@@ -300,17 +351,21 @@ export function TvSearch(): JSX.Element {
     if (!items.length || resultFocusRef.current === wd) return
     const t = window.setTimeout(() => {
       if (resultFocusRef.current === wd) return
-      const first =
-        resultRef.current?.querySelector<HTMLElement>('.tv-poster-card[data-tv-focus]') ??
-        resultRef.current?.querySelector<HTMLElement>('[data-tv-focus]')
-      if (first) {
-        resultFocusRef.current = wd
-        first.focus({ preventScroll: true })
-        first.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' })
-      }
+      focusFirstResultCard(wd)
     }, 180)
     return () => window.clearTimeout(t)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [items, wd])
+
+  // 搜索面板收起（输入框卸载）后焦点不能掉在 body：先接管到结果页里的控件，等结果回来再落到首张海报
+  useEffect(() => {
+    if (!wd.trim() || dockOpen) return
+    const t = window.setTimeout(() => {
+      if (document.activeElement === document.body) focusFirstResultCard(wd)
+    }, 0)
+    return () => window.clearTimeout(t)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [wd, dockOpen, loading])
 
   const sourceCounts = useMemo(() => {
     const map = new Map<string, number>()
@@ -346,19 +401,108 @@ export function TvSearch(): JSX.Element {
     setParams({ wd: text })
   }
 
-  const clearRecent = (): void => {
-    try {
-      localStorage.removeItem(RECENT_KEY)
-    } catch {
-      /* ignore */
-    }
-    setRecent([])
-  }
-
   const reopenDock = (): void => {
     setDockOpen(true)
     window.setTimeout(() => inputRef.current?.focus({ preventScroll: true }), 60)
   }
+
+  const focusFirstPadKey = (): void => {
+    window.requestAnimationFrame(() => {
+      const el = document.querySelector<HTMLElement>('.tv-dock-pad .tv-dock-grid [data-tv-focus]')
+      el?.focus({ preventScroll: true })
+    })
+  }
+
+  const focusInput = (): void => {
+    inputRef.current?.focus({ preventScroll: true })
+  }
+
+  const focusActiveTab = (): void => {
+    const el = document.querySelector<HTMLElement>('.tv-dock-tabs button.active')
+    ;(el ?? inputRef.current)?.focus({ preventScroll: true })
+  }
+
+  const focusAbovePad = (): void => {
+    const candidate = document.querySelector<HTMLElement>('.tv-candidate-box .tv-candidate-chip')
+    ;(candidate ?? inputRef.current)?.focus({ preventScroll: true })
+  }
+
+  const focusFirstSuggestOrKey = (): void => {
+    const candidate = document.querySelector<HTMLElement>('.tv-candidate-box .tv-candidate-chip')
+    if (candidate) candidate.focus({ preventScroll: true })
+    else focusFirstPadKey()
+  }
+
+  const focusFirstAction = (): void => {
+    const el = document.querySelector<HTMLElement>('.tv-dock-actions [data-tv-focus]')
+    ;(el ?? inputRef.current)?.focus({ preventScroll: true })
+  }
+
+  const clearHoldTimer = (): void => {
+    if (holdTimerRef.current != null) {
+      window.clearTimeout(holdTimerRef.current)
+      holdTimerRef.current = null
+    }
+  }
+
+  const startHold = (action: () => void): void => {
+    clearHoldTimer()
+    holdFiredRef.current = false
+    holdTimerRef.current = window.setTimeout(() => {
+      holdTimerRef.current = null
+      holdFiredRef.current = true
+      action()
+    }, 600)
+  }
+
+  /** 支持点击/OK 上屏，也支持长按（触屏、鼠标、遥控器按住 OK）执行第二动作 */
+  const holdHandlers = (
+    onTap: () => void,
+    onHold: () => void
+  ): {
+    onClick: () => void
+    onPointerDown: (e: ReactPointerEvent<HTMLButtonElement>) => void
+    onPointerUp: () => void
+    onPointerLeave: () => void
+    onPointerCancel: () => void
+    onKeyDown: (e: ReactKeyboardEvent<HTMLButtonElement>) => void
+    onKeyUp: (e: ReactKeyboardEvent<HTMLButtonElement>) => void
+  } => ({
+    onClick: () => {
+      if (holdFiredRef.current) {
+        holdFiredRef.current = false
+        return
+      }
+      onTap()
+    },
+    onPointerDown: (e) => {
+      if (e.pointerType === 'mouse' && e.button !== 0) return
+      holdFiredRef.current = false
+      startHold(onHold)
+    },
+    onPointerUp: clearHoldTimer,
+    onPointerLeave: clearHoldTimer,
+    onPointerCancel: clearHoldTimer,
+    onKeyDown: (e) => {
+      if (e.key !== 'Enter' && e.key !== ' ') return
+      e.preventDefault()
+      e.stopPropagation()
+      if (e.repeat) return
+      holdFiredRef.current = false
+      startHold(onHold)
+    },
+    onKeyUp: (e) => {
+      if (e.key !== 'Enter' && e.key !== ' ') return
+      e.preventDefault()
+      e.stopPropagation()
+      clearHoldTimer()
+      if (holdFiredRef.current) {
+        holdFiredRef.current = false
+        return
+      }
+      onTap()
+    }
+  })
 
   const pressKey = (k: string): void => {
     padRef.current = null
@@ -385,43 +529,103 @@ export function TvSearch(): JSX.Element {
     setDraft('')
   }
 
+  const pressDigit = (k: string): void => {
+    padRef.current = null
+    setVoiceTip('')
+    setDraft((v) => (v.length < 40 ? v + k : v))
+  }
+
   /** 九宫格拼音键：同一个键 1.5 秒内连按切换字母（2 → A → B → C），方便拼出完整拼音 */
   const pressT9 = (key: string): void => {
     setVoiceTip('')
-    const letters = key === '0' ? ' ' : T9_LETTERS[key] ?? ''
+    if (key === '1') {
+      // 1 键作为拼音分词分隔符，插入后候选匹配会自动忽略分隔符
+      padRef.current = null
+      setDraft((v) => {
+        if (!v || /\s$|'$/.test(v)) return v
+        return v.length < 40 ? `${v}'` : v
+      })
+      return
+    }
+    const letters = T9_LETTERS[key] ?? ''
     if (!letters) return
     const now = Date.now()
     const prev = padRef.current
     if (prev && prev.key === key && now - prev.at < T9_CYCLE_MS) {
       const idx = letters.indexOf(prev.char)
       const nextChar = letters[(idx + 1) % letters.length]
-      const out = nextChar === ' ' ? ' ' : nextChar.toLowerCase()
+      const out = nextChar.toLowerCase()
       setDraft((v) => (v.length ? v.slice(0, -1) + out : out))
       padRef.current = { key, at: now, char: nextChar }
       return
     }
     const first = letters[0]
-    const out = first === ' ' ? ' ' : first.toLowerCase()
+    const out = first.toLowerCase()
     setDraft((v) => (v.length < 40 ? v + out : v))
     padRef.current = { key, at: now, char: first }
   }
 
-  const pressNum = (k: string): void => {
-    padRef.current = null
+  const cancelVoice = (): void => {
+    if (!voiceBusy) return
+    voiceRunRef.current += 1
+    window.cancelAnimationFrame(voiceRafRef.current)
+    void cancelTvVoice()
+    setVoiceBusy(false)
     setVoiceTip('')
-    setDraft((v) => (v.length < 40 ? v + k : v))
   }
 
   const startVoice = async (): Promise<void> => {
     if (voiceBusy) return
+    const runId = ++voiceRunRef.current
     setVoiceBusy(true)
     setVoiceTip('')
-    const r = await listenTvVoice()
-    setVoiceBusy(false)
-    if (r.ok && r.text) {
-      submit(r.text)
-    } else {
-      setVoiceTip(r.error || '语音输入不可用')
+    voiceTargetRef.current = 0.08
+    voiceCurrentRef.current = 0.08
+    voiceLastLevelRef.current = performance.now()
+    window.cancelAnimationFrame(voiceRafRef.current)
+    const tick = (now: number): void => {
+      const el = voiceLayerRef.current
+      if (el) {
+        if (now - voiceLastLevelRef.current > 220) voiceTargetRef.current *= 0.93
+        const cur = voiceCurrentRef.current
+        const next = cur + (voiceTargetRef.current - cur) * 0.2
+        voiceCurrentRef.current = next
+        const level = Math.max(0, Math.min(1, next))
+        el.style.setProperty('--w1', (0.88 + level * 0.24).toFixed(3))
+        el.style.setProperty('--o1', (0.18 + level * 0.82).toFixed(3))
+        el.style.setProperty('--w2', (0.76 + level * 0.42).toFixed(3))
+        el.style.setProperty('--o2', (0.1 + level * 0.6).toFixed(3))
+        el.style.setProperty('--w3', (0.64 + level * 0.64).toFixed(3))
+        el.style.setProperty('--o3', (0.05 + level * 0.4).toFixed(3))
+        el.style.setProperty('--orb-scale', (1 + level * 0.04).toFixed(3))
+        el.style.setProperty('--orb-glow', (0.28 + level * 0.72).toFixed(3))
+      }
+      if (runId === voiceRunRef.current) {
+        voiceRafRef.current = window.requestAnimationFrame(tick)
+      }
+    }
+    voiceRafRef.current = window.requestAnimationFrame(tick)
+    try {
+      const r = await listenTvVoice({
+        onLevel: (level) => {
+          voiceTargetRef.current = Math.max(0.06, Math.min(1, level))
+          voiceLastLevelRef.current = performance.now()
+        }
+      })
+      if (runId !== voiceRunRef.current) return
+      setVoiceBusy(false)
+      if (r.ok && r.text) {
+        submit(r.text)
+      } else if (r.cancelled) {
+        setVoiceTip('')
+      } else {
+        setVoiceTip(r.error || '语音输入不可用')
+      }
+    } finally {
+      if (runId === voiceRunRef.current) {
+        window.cancelAnimationFrame(voiceRafRef.current)
+        setVoiceBusy(false)
+      }
     }
   }
 
@@ -438,6 +642,9 @@ export function TvSearch(): JSX.Element {
   }
 
   const closeQr = (): void => {
+    qrRunRef.current += 1
+    const back = qrReturnRef.current
+    qrReturnRef.current = null
     qrOpenRef.current = false
     setQrOpen(false)
     setQrStarting(false)
@@ -448,11 +655,18 @@ export function TvSearch(): JSX.Element {
     setQrExpired(false)
     clearQrTimer()
     void stopTvSearchQr()
+    if (back) {
+      window.setTimeout(() => {
+        if (!qrOpenRef.current && document.contains(back)) back.focus({ preventScroll: true })
+      }, 60)
+    }
   }
 
   const openQr = async (): Promise<void> => {
     if (qrStarting) return
+    const runId = ++qrRunRef.current
     clearQrTimer()
+    qrReturnRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
     qrOpenRef.current = true
     setQrOpen(true)
     setQrStarting(true)
@@ -462,6 +676,7 @@ export function TvSearch(): JSX.Element {
     setQrUrl('')
     setQrImg('')
     const r = await startTvSearchQr(draft, recent)
+    if (runId !== qrRunRef.current) return
     if (!qrOpenRef.current) {
       void stopTvSearchQr()
       return
@@ -534,14 +749,66 @@ export function TvSearch(): JSX.Element {
         closeQr()
       }
     }
+    const onBack = (e: Event): void => {
+      // 安卓硬件返回键走 mx:back，不能让它绕过弹窗直接把页面退掉
+      e.preventDefault()
+      closeQr()
+    }
     window.addEventListener('keydown', onKey, true)
-    return () => window.removeEventListener('keydown', onKey, true)
+    window.addEventListener('mx:back', onBack)
+    return () => {
+      window.removeEventListener('keydown', onKey, true)
+      window.removeEventListener('mx:back', onBack)
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [qrOpen])
 
   useEffect(() => {
+    if (!wd || !dockOpen || qrOpen || voiceBusy) return
+    const onBack = (e: Event): void => {
+      e.preventDefault()
+      setDockOpen(false)
+      window.setTimeout(() => {
+        if (wdRef.current === wd) focusFirstResultCard(wd)
+      }, 80)
+    }
+    window.addEventListener('mx:back', onBack)
+    return () => window.removeEventListener('mx:back', onBack)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [wd, dockOpen, qrOpen, voiceBusy])
+
+  useEffect(() => {
+    if (!voiceBusy) return
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        e.stopPropagation()
+        cancelVoice()
+      }
+    }
+    const onBack = (e: Event): void => {
+      e.preventDefault()
+      cancelVoice()
+    }
+    window.addEventListener('keydown', onKey, true)
+    window.addEventListener('mx:back', onBack)
+    return () => {
+      window.removeEventListener('keydown', onKey, true)
+      window.removeEventListener('mx:back', onBack)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [voiceBusy])
+
+  useEffect(() => {
     return () => {
       clearQrTimer()
+      clearHoldTimer()
+      qrOpenRef.current = false
+      qrRunRef.current += 1
+      qrReturnRef.current = null
+      voiceRunRef.current += 1
+      window.cancelAnimationFrame(voiceRafRef.current)
+      void cancelTvVoice()
       void stopTvSearchQr()
     }
   }, [])
@@ -556,6 +823,20 @@ export function TvSearch(): JSX.Element {
         {title.slice(hit.start + hit.len)}
       </>
     )
+  }
+
+  const onGridKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>): void => {
+    if (e.key !== 'ArrowUp') return
+    const target = e.target as HTMLElement | null
+    if (!target) return
+    const grid = e.currentTarget
+    const buttons = Array.from(grid.querySelectorAll<HTMLElement>('[data-tv-focus]'))
+    const idx = buttons.indexOf(target)
+    const cols = grid.classList.contains('ten') ? 10 : 3
+    if (idx < 0 || idx >= cols) return
+    e.preventDefault()
+    e.stopPropagation()
+    focusAbovePad()
   }
 
   const showDock = !wd || dockOpen
@@ -580,7 +861,16 @@ export function TvSearch(): JSX.Element {
                   setVoiceTip('')
                 }}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter') submit()
+                  if (e.key === 'Enter') {
+                    e.preventDefault()
+                    submit()
+                    return
+                  }
+                  if (e.key === 'ArrowDown') {
+                    e.preventDefault()
+                    e.stopPropagation()
+                    focusFirstSuggestOrKey()
+                  }
                 }}
               />
               <button
@@ -608,127 +898,93 @@ export function TvSearch(): JSX.Element {
 
             {voiceTip ? <div className="tv-dock-msg">语音：{voiceTip}</div> : null}
 
-            <div className="tv-dock-hot" aria-label="热门搜索词">
-              {HOT_KEYWORDS.map((k) => (
-                <button key={k} type="button" className="tv-chip" data-tv-focus onClick={() => submit(k)}>
-                  {k}
-                </button>
-              ))}
-            </div>
-
-            <div className="tv-candidate-box">
-              <small>{isLatinDraft && draft.trim() ? '拼音候选词' : '片名候选词'}</small>
-              {suggestions.length ? (
-                <div className="tv-candidate-list">
-                  {suggestions.slice(0, 6).map((s) => (
-                    <button
-                      key={s.name}
-                      type="button"
-                      className="tv-candidate-chip"
-                      data-tv-focus
-                      onClick={() => submit(s.name)}
-                    >
-                      <b>{renderTitle(s.name)}</b>
-                      {s.year ? <em>{s.year}</em> : null}
-                    </button>
-                  ))}
-                </div>
-              ) : (
-                <span className="tv-candidate-empty">
-                  {draft.trim() ? '没有匹配候选，直接点搜索试试' : '输入拼音或片名后，这里会出现补全候选'}
-                </span>
-              )}
-            </div>
-
-            <div className="tv-dock-tabs">
-              <span>键盘</span>
-              <button
-                type="button"
-                className={padMode === 't9' ? 'active' : ''}
-                data-tv-focus
-                onClick={() => changePad('t9')}
+            {draft.trim() ? (
+              <div
+                className="tv-candidate-box"
+                aria-label={isLatinDraft ? '拼音候选词' : '片名候选词'}
+                onKeyDown={(e) => {
+                  if (e.key === 'ArrowUp') {
+                    e.preventDefault()
+                    e.stopPropagation()
+                    focusInput()
+                  } else if (e.key === 'ArrowDown') {
+                    e.preventDefault()
+                    e.stopPropagation()
+                    focusFirstPadKey()
+                  }
+                }}
               >
-                拼音
-              </button>
-              <button
-                type="button"
-                className={padMode === 'qwerty' ? 'active' : ''}
-                data-tv-focus
-                onClick={() => changePad('qwerty')}
-              >
-                字母
-              </button>
-              <button
-                type="button"
-                className={padMode === 'num' ? 'active' : ''}
-                data-tv-focus
-                onClick={() => changePad('num')}
-              >
-                123
-              </button>
-            </div>
+                {suggestions.length ? (
+                  <div className="tv-candidate-list">
+                    {suggestions.slice(0, 6).map((s) => (
+                      <button
+                        key={s.name}
+                        type="button"
+                        className="tv-candidate-chip"
+                        data-tv-focus
+                        onClick={() => submit(s.name)}
+                      >
+                        <b>{renderTitle(s.name)}</b>
+                        {s.year ? <em>{s.year}</em> : null}
+                      </button>
+                    ))}
+                  </div>
+                ) : (
+                  <span className="tv-candidate-empty">没有匹配候选，直接点搜索试试</span>
+                )}
+              </div>
+            ) : null}
 
             <div className="tv-dock-pad">
               {padMode === 't9' ? (
-                <div className="tv-dock-grid three">
+                <div className="tv-dock-grid three" onKeyDown={onGridKeyDown}>
                   {T9_KEYS.map((k) => (
                     <button
                       key={k.key}
                       type="button"
-                      className="tv-dock-key t9-key"
+                      className={`tv-dock-key t9-key${k.key === '1' ? ' t9-fn' : ''}`}
                       data-tv-focus
-                      onClick={() => pressT9(k.key)}
+                      {...holdHandlers(
+                        () => pressT9(k.key),
+                        () => pressDigit(k.key)
+                      )}
                     >
-                      <b>{k.key}</b>
-                      <span>{k.letters}</span>
-                    </button>
-                  ))}
-                </div>
-              ) : null}
-
-              {padMode === 'num' ? (
-                <div className="tv-dock-grid three">
-                  {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((k) => (
-                    <button
-                      key={k}
-                      type="button"
-                      className="tv-dock-key num-key"
-                      data-tv-focus
-                      onClick={() => pressNum(k)}
-                    >
-                      {k}
+                      <span className="t9-num">{k.key}</span>
+                      {k.key === '1' ? <span className="t9-sub">分词</span> : <b className="t9-letters">{k.letters}</b>}
                     </button>
                   ))}
                 </div>
               ) : null}
 
               {padMode === 'qwerty' ? (
-                <div className="tv-dock-grid ten">
+                <div className="tv-dock-grid ten" onKeyDown={onGridKeyDown}>
                   {KEYS.map((k) => (
-                    <button key={k} type="button" className="tv-dock-key" data-tv-focus onClick={() => pressKey(k)}>
+                    <button key={k} type="button" className="tv-dock-key qwerty-key" data-tv-focus onClick={() => pressKey(k)}>
                       {k}
                     </button>
                   ))}
                 </div>
               ) : null}
 
-              <div className="tv-dock-actions">
-                {padMode === 't9' ? (
-                  <button type="button" className="tv-dock-key action" data-tv-focus onClick={() => pressT9('0')}>
-                    空格
-                  </button>
-                ) : null}
-                {padMode === 'num' ? (
-                  <button type="button" className="tv-dock-key action" data-tv-focus onClick={() => pressNum('0')}>
-                    0
-                  </button>
-                ) : null}
-                {padMode === 'qwerty' ? (
-                  <button type="button" className="tv-dock-key action" data-tv-focus onClick={appendSpace}>
-                    空格
-                  </button>
-                ) : null}
-                <button type="button" className="tv-dock-key action" data-tv-focus onClick={backspace}>
+              <div
+                className="tv-dock-actions"
+                onKeyDown={(e) => {
+                  if (e.key === 'ArrowDown') {
+                    e.preventDefault()
+                    e.stopPropagation()
+                    focusActiveTab()
+                  }
+                }}
+              >
+                <button type="button" className="tv-dock-key action" data-tv-focus onClick={appendSpace}>
+                  空格
+                </button>
+                <button
+                  type="button"
+                  className="tv-dock-key action"
+                  data-tv-focus
+                  {...holdHandlers(backspace, clearDraft)}
+                >
                   退格
                 </button>
                 <button type="button" className="tv-dock-key action" data-tv-focus onClick={clearDraft}>
@@ -738,28 +994,43 @@ export function TvSearch(): JSX.Element {
                   搜索
                 </button>
               </div>
-            </div>
 
-            <div className="tv-dock-foot">
-              <div className="tv-dock-foot-head">
-                <span>快捷找片</span>
-                <small>遥控器选一个直接搜</small>
+              <div
+                className="tv-dock-tabs"
+                onKeyDown={(e) => {
+                  if (e.key === 'ArrowUp') {
+                    e.preventDefault()
+                    e.stopPropagation()
+                    focusFirstAction()
+                  } else if (e.key === 'ArrowDown') {
+                    e.preventDefault()
+                    e.stopPropagation()
+                  }
+                }}
+              >
+                <span>输入方式</span>
+                <button
+                  type="button"
+                  className={padMode === 'qwerty' ? 'active' : ''}
+                  data-tv-focus
+                  onClick={() => changePad('qwerty')}
+                >
+                  字母
+                </button>
+                <button
+                  type="button"
+                  className={padMode === 't9' ? 'active' : ''}
+                  data-tv-focus
+                  onClick={() => changePad('t9')}
+                >
+                  拼音
+                </button>
               </div>
-              <div className="tv-dock-quick">
-                {HOT_PICKS.slice(4).map((h) => (
-                  <button key={h.name} type="button" className="tv-chip" data-tv-focus onClick={() => submit(h.name)}>
-                    {h.name}
-                  </button>
-                ))}
-              </div>
-              <p className="tv-dock-tip">
-                遥控器按「拼音 / 字母 / 123」切换小键盘；也可以点搜索框右侧扫码，用手机输入后电视自动开始搜索。
-              </p>
             </div>
           </aside>
         ) : null}
 
-        <main className="tv-search-main">
+        <main className={`tv-search-main${wd ? '' : ' is-explore'}`}>
           {wd ? (
             <div ref={resultRef} className="tv-results">
               <div className="tv-results-top">
@@ -778,7 +1049,12 @@ export function TvSearch(): JSX.Element {
                     <button type="button" className="tv-result-pill clickable" data-tv-focus onClick={() => setDockOpen(false)}>
                       收起搜索框
                     </button>
-                  ) : null}
+                  ) : (
+                    <button type="button" className="tv-result-pill clickable" data-tv-focus onClick={reopenDock}>
+                      <Icon name="search" size={15} />
+                      展开搜索框
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -847,7 +1123,7 @@ export function TvSearch(): JSX.Element {
                       }
                     >
                       <span className="tv-poster-pic">
-                        {b.pic ? <img src={b.pic} alt="" loading="lazy" /> : <span>{b.name.slice(0, 2)}</span>}
+                        {b.pic ? <img src={b.pic} alt="" loading="lazy" decoding="async" /> : <span>{b.name.slice(0, 2)}</span>}
                         {b.items.length > 1 ? <em>{b.items.length} 源</em> : null}
                         <i className="tv-poster-src">{first.siteName || first.siteId}</i>
                       </span>
@@ -868,40 +1144,8 @@ export function TvSearch(): JSX.Element {
             </div>
           ) : (
             <div className="tv-explore">
-              <div className="tv-explore-head">
-                <div>
-                  <h1>探索与搜索</h1>
-                  <p>输入关键词，搜索已启用的订阅影视源</p>
-                </div>
-                <div className="tv-result-meta">
-                  <span className="tv-result-pill active">订阅源搜索</span>
-                  <span className="tv-result-pill">共 {pool.length} 个片名</span>
-                </div>
-              </div>
-
-              <div className="tv-explore-section-head">
-                <h2>最近搜索</h2>
-                {recent.length ? (
-                  <button type="button" className="tv-btn small tv-clear-btn" data-tv-focus onClick={clearRecent}>
-                    清除记录
-                  </button>
-                ) : null}
-              </div>
-              <div className="tv-recent-row">
-                {recent.length ? (
-                  recent.map((q) => (
-                    <button key={q} type="button" className="tv-chip" data-tv-focus onClick={() => submit(q)}>
-                      {q}
-                    </button>
-                  ))
-                ) : (
-                  <span className="tv-candidate-empty">还没有搜索记录</span>
-                )}
-              </div>
-
               <div className="tv-explore-section-head">
                 <h2>热门推荐</h2>
-                <span>热门剧集与电影，确认即搜</span>
               </div>
               <div className="tv-hot-grid">
                 {HOT_PICKS.map((h, i) => (
@@ -921,13 +1165,6 @@ export function TvSearch(): JSX.Element {
           )}
         </main>
       </div>
-
-      {wd && !showDock ? (
-        <button type="button" className="tv-dock-reopen" data-tv-focus onClick={reopenDock}>
-          <Icon name="chevron-left" size={15} />
-          展开搜索框
-        </button>
-      ) : null}
 
       {qrOpen ? (
         <div className="tv-modal-mask" onClick={closeQr}>
@@ -991,6 +1228,46 @@ export function TvSearch(): JSX.Element {
                   {qrError || qrExpired ? '关闭' : '关闭扫码'}
                 </button>
               </div>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {voiceBusy ? (
+        <div ref={voiceLayerRef} className="tv-voice-layer" role="dialog" aria-modal="true" aria-label="语音搜索">
+          <div className="tv-voice-wrap">
+            <div className="tv-voice-orb-zone">
+              <span className="tv-voice-wave w3" />
+              <span className="tv-voice-wave w2" />
+              <span className="tv-voice-wave w1" />
+              <div className="tv-voice-orb">
+                <svg width="92" height="112" viewBox="0 0 120 150" fill="none" aria-hidden="true">
+                  <defs>
+                    <linearGradient id="tvVoiceMicFill" x1="34" y1="8" x2="86" y2="102" gradientUnits="userSpaceOnUse">
+                      <stop stopColor="#F8FBFF" />
+                      <stop offset="1" stopColor="#CBDDFE" />
+                    </linearGradient>
+                  </defs>
+                  <rect x="34" y="8" width="52" height="94" rx="26" fill="url(#tvVoiceMicFill)" />
+                  <path
+                    d="M22 62v7a38 38 0 0 0 76 0v-7"
+                    stroke="rgba(235,244,255,.94)"
+                    strokeWidth="7"
+                    strokeLinecap="round"
+                  />
+                  <path d="M60 112v22" stroke="rgba(235,244,255,.94)" strokeWidth="7" strokeLinecap="round" />
+                  <path d="M37 137h46" stroke="rgba(235,244,255,.94)" strokeWidth="7" strokeLinecap="round" />
+                </svg>
+              </div>
+            </div>
+            <div className="tv-voice-title">正在聆听…</div>
+            <div className="tv-voice-sub">请说出片名，例如「流浪地球2」</div>
+            <div className="tv-voice-hint">
+              <kbd>OK</kbd>
+              <span>说完自动搜索</span>
+              <i>·</i>
+              <kbd>返回</kbd>
+              <span>取消</span>
             </div>
           </div>
         </div>

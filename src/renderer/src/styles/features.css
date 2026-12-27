@@ -372,7 +372,7 @@ html[data-layout='tablet'] body {
 
 .direct-player {
   position: fixed;
-  inset: 0;
+  top: 0; right: 0; bottom: 0; left: 0;
   background: #000;
   z-index: 50;
   color: #fff;
@@ -380,7 +380,7 @@ html[data-layout='tablet'] body {
 
 .direct-stage {
   position: absolute;
-  inset: 0;
+  top: 0; right: 0; bottom: 0; left: 0;
 }
 
 .direct-stage .art-video-player {
@@ -390,7 +390,7 @@ html[data-layout='tablet'] body {
 
 .direct-veil {
   position: absolute;
-  inset: 0;
+  top: 0; right: 0; bottom: 0; left: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -556,7 +556,7 @@ html[data-layout='tablet'] body {
 
 .look-color-native {
   position: absolute;
-  inset: 0;
+  top: 0; right: 0; bottom: 0; left: 0;
   width: 100%;
   height: 100%;
   border: 0;
@@ -804,7 +804,7 @@ html[data-layout='tablet'] body {
 
 .today-hero-art {
   position: absolute;
-  inset: 0;
+  top: 0; right: 0; bottom: 0; left: 0;
   background-size: cover;
   background-position: center 28%;
   transform: scale(1.02);
@@ -829,7 +829,7 @@ html[data-layout='tablet'] body {
 
 .today-hero-shade {
   position: absolute;
-  inset: 0;
+  top: 0; right: 0; bottom: 0; left: 0;
   background: linear-gradient(90deg, rgba(0, 0, 0, 0.14) 0%, rgba(0, 0, 0, 0.07) 42%, transparent 78%),
     linear-gradient(0deg, rgba(0, 0, 0, 0.16) 0%, rgba(0, 0, 0, 0.04) 42%, transparent 72%);
 }
@@ -2259,7 +2259,7 @@ html[data-layout='tablet'] .today-dock > .today-minis .today-mini-score {
 
 .dl-mask {
   position: fixed !important;
-  inset: 0 !important;
+  top: 0 !important; right: 0 !important; bottom: 0 !important; left: 0 !important;
   z-index: 200 !important;
   display: flex;
   align-items: center;
@@ -3481,7 +3481,7 @@ html[data-layout='tablet'] .topbar .look-btn {
 
 .look-sheet-scrim {
   position: fixed;
-  inset: 0;
+  top: 0; right: 0; bottom: 0; left: 0;
   z-index: 2000;
   display: flex;
   justify-content: flex-end;
@@ -4983,7 +4983,7 @@ html[data-layout='tablet'] .today-hero-dot.on {
 /* 全部榜单弹层 */
 .disc-sheet-mask {
   position: fixed;
-  inset: 0;
+  top: 0; right: 0; bottom: 0; left: 0;
   z-index: 130;
   display: flex;
   align-items: center;
@@ -5569,7 +5569,7 @@ html[data-layout='phone'] .disc-card {
 html[data-layout='phone'] .disc-card-bg {
   display: block;
   position: absolute;
-  inset: 0;
+  top: 0; right: 0; bottom: 0; left: 0;
   z-index: 0;
   background-size: cover;
   background-position: center 28%;
@@ -5585,7 +5585,7 @@ html[data-layout='phone'] .disc-card:not(.has-backdrop) .disc-card-bg {
 html[data-layout='phone'] .disc-card-shade {
   display: block;
   position: absolute;
-  inset: 0;
+  top: 0; right: 0; bottom: 0; left: 0;
   z-index: 1;
   pointer-events: none;
   background: linear-gradient(
@@ -5787,7 +5787,7 @@ html[data-layout='phone'] .disc-card-bg {
 html[data-layout='phone'] .disc-card-blur {
   display: block;
   position: absolute;
-  inset: 0;
+  top: 0; right: 0; bottom: 0; left: 0;
   z-index: 1;
   pointer-events: none;
   -webkit-backdrop-filter: blur(9px) saturate(1.05);
@@ -6092,7 +6092,7 @@ html[data-layout='tablet'] .disc-card-all {
 html[data-layout='tablet'] .disc-card-bg {
   display: block;
   position: absolute;
-  inset: 0;
+  top: 0; right: 0; bottom: 0; left: 0;
   z-index: 0;
   background-size: cover;
   background-position: center 28%;
@@ -6109,7 +6109,7 @@ html[data-layout='tablet'] .disc-card:not(.has-backdrop) .disc-card-bg {
 html[data-layout='tablet'] .disc-card-blur {
   display: block;
   position: absolute;
-  inset: 0;
+  top: 0; right: 0; bottom: 0; left: 0;
   z-index: 1;
   pointer-events: none;
   -webkit-backdrop-filter: blur(20px) saturate(1.1);
@@ -6121,7 +6121,7 @@ html[data-layout='tablet'] .disc-card-blur {
 html[data-layout='tablet'] .disc-card-shade {
   display: block;
   position: absolute;
-  inset: 0;
+  top: 0; right: 0; bottom: 0; left: 0;
   z-index: 2;
   pointer-events: none;
   background: linear-gradient(

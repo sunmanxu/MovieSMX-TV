@@ -84,7 +84,7 @@ export function TvIpPage({ owner }: { owner: 'marvel' | 'dc' }): JSX.Element {
           <h1>{label}编年史</h1>
         </div>
         <div className="tv-ip-filters">
-          <div className="tv-chip-row">
+          <div className="tv-chip-row tv-ip-kindrow">
             {(
               [
                 ['all', '全部'],
@@ -97,13 +97,14 @@ export function TvIpPage({ owner }: { owner: 'marvel' | 'dc' }): JSX.Element {
                 type="button"
                 className={`tv-chip${kind === key ? ' active' : ''}`}
                 data-tv-focus
+                data-tv-default={kind === key ? '1' : undefined}
                 onClick={() => setKind(key)}
               >
                 {text}
               </button>
             ))}
           </div>
-          <div className="tv-chip-row">
+          <div className="tv-chip-row tv-ip-sortrow">
             {SORTS.map((s) => (
               <button
                 key={s.key}
@@ -116,30 +117,29 @@ export function TvIpPage({ owner }: { owner: 'marvel' | 'dc' }): JSX.Element {
               </button>
             ))}
           </div>
+          <div className="tv-chip-row tv-universe-row">
+            <button
+              type="button"
+              className={`tv-chip${universe === 'all' ? ' active' : ''}`}
+              data-tv-focus
+              onClick={() => setUniverse('all')}
+            >
+              全部宇宙
+            </button>
+            {universes.map((u) => (
+              <button
+                key={u}
+                type="button"
+                className={`tv-chip${universe === u ? ' active' : ''}`}
+                data-tv-focus
+                onClick={() => setUniverse(u)}
+              >
+                {UNIVERSE_META[u].label}
+              </button>
+            ))}
+            {scan.running ? <span className="tv-scan-tip">正在扫片源 {scan.done}/{scan.total || '—'}…</span> : null}
+          </div>
         </div>
-      </div>
-
-      <div className="tv-chip-row tv-universe-row">
-        <button
-          type="button"
-          className={`tv-chip${universe === 'all' ? ' active' : ''}`}
-          data-tv-focus
-          onClick={() => setUniverse('all')}
-        >
-          全部宇宙
-        </button>
-        {universes.map((u) => (
-          <button
-            key={u}
-            type="button"
-            className={`tv-chip${universe === u ? ' active' : ''}`}
-            data-tv-focus
-            onClick={() => setUniverse(u)}
-          >
-            {UNIVERSE_META[u].label}
-          </button>
-        ))}
-        {scan.running ? <span className="tv-scan-tip">正在扫片源 {scan.done}/{scan.total || '—'}…</span> : null}
       </div>
 
       <div className="tv-ip-body">
@@ -150,6 +150,7 @@ export function TvIpPage({ owner }: { owner: 'marvel' | 'dc' }): JSX.Element {
           sort={sort}
           universe={universe}
           bigPoster
+          directStatic
           loading={loading}
           scanRunning={scan.running}
           scanDone={scan.done}

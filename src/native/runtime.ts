@@ -3,6 +3,8 @@ import { fetchText, normalizePicUrl, parsePlayUrl, toVod, type RawVod } from './
 import { httpBytes, httpPostJson, httpText } from './http'
 import { loadSubRaw } from './subtext'
 import { localRuntimeBase } from './localPorts'
+import { htmlDetail, htmlSearch } from './htmlRules'
+import { spiderRequest } from './spider'
 
 /**
  * 安卓脚本片源运行时：
@@ -363,6 +365,11 @@ function normalizeDetail(data: unknown, site: Site): VodDetail | null {
 /* ------------------------------------------------------------- 对外接口 */
 
 export async function runtimeClasses(site: Site): Promise<{ id: string; pid: string; name: string }[]> {
+  if (site.kind === 'html') return []
+  if (site.kind === 'jar') {
+    const data = await spiderRequest(site, 'home', {})
+    return normalizeClasses(data)
+  }
   if (site.kind === 'catpaw') {
     const { id, path: p } = parseCatPawApi(site.api)
     const port = await ensureCatPawPort(id)
@@ -374,6 +381,13 @@ export async function runtimeClasses(site: Site): Promise<{ id: string; pid: str
 }
 
 export async function runtimeList(site: Site, pg: number, typeId?: string, timeout = 15000): Promise<Vod[]> {
+  if (site.kind === 'html') return []
+  if (site.kind === 'jar') {
+    const data = typeId
+      ? await spiderRequest(site, 'category', { id: typeId, page: pg, filters: {} })
+      : await spiderRequest(site, 'home', {})
+    return normalizeList(data, site)
+  }
   if (site.kind === 'catpaw') {
     const { id, path: p } = parseCatPawApi(site.api)
     const port = await ensureCatPawPort(id)
@@ -389,6 +403,11 @@ export async function runtimeList(site: Site, pg: number, typeId?: string, timeo
 }
 
 export async function runtimeSearch(site: Site, wd: string, timeout = 12000): Promise<Vod[]> {
+  if (site.kind === 'html') return htmlSearch(site, wd, timeout)
+  if (site.kind === 'jar') {
+    const data = await spiderRequest(site, 'search', { wd, pg: '1', quick: false })
+    return normalizeList(data, site)
+  }
   if (site.kind === 'catpaw') {
     const { id, path: p } = parseCatPawApi(site.api)
     const port = await ensureCatPawPort(id)
@@ -400,6 +419,11 @@ export async function runtimeSearch(site: Site, wd: string, timeout = 12000): Pr
 }
 
 export async function runtimeDetail(site: Site, vodId: string): Promise<VodDetail | null> {
+  if (site.kind === 'html') return htmlDetail(site, vodId)
+  if (site.kind === 'jar') {
+    const data = await spiderRequest(site, 'detail', { id: vodId })
+    return normalizeDetail(data, site)
+  }
   if (site.kind === 'catpaw') {
     const { id, path: p } = parseCatPawApi(site.api)
     const port = await ensureCatPawPort(id)
@@ -412,7 +436,10 @@ export async function runtimeDetail(site: Site, vodId: string): Promise<VodDetai
 
 export async function runtimePlay(site: Site, flag: string, id: string): Promise<string> {
   let data: unknown
-  if (site.kind === 'catpaw') {
+  if (site.kind === 'html') throw new Error('网页规则站直接使用播放页地址，不需要脚本解析')
+  if (site.kind === 'jar') {
+    data = await spiderRequest(site, 'play', { flag, id })
+  } else if (site.kind === 'catpaw') {
     const parsed = parseCatPawApi(site.api)
     const port = await ensureCatPawPort(parsed.id)
     data = await localJsonUrl(

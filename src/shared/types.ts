@@ -8,10 +8,24 @@ export interface Site {
   /** 接口地址，例：https://xx.com/api.php/provide/vod/ */
   api: string
   enabled: boolean
-  /** 站点类型：不填或 cms = 苹果 CMS JSON 接口；bili = B站适配；m3u = 点播 M3U；catvod/drpy/xbpq = JS 脚本源；catpaw = 猫源服务包 */
-  kind?: 'cms' | 'bili' | 'm3u' | 'catvod' | 'drpy' | 'xbpq' | 'catpaw'
+  /** 站点类型：不填或 cms = 苹果 CMS JSON/XML 接口；bili = B站适配；m3u = 点播 M3U；catvod/drpy/xbpq = JS 脚本源；catpaw = 猫源服务包；jar = TVBox Java Spider；html = 网页规则站；python = Python 规则源（TV 无运行时，自动禁用） */
+  kind?: 'cms' | 'bili' | 'm3u' | 'catvod' | 'drpy' | 'xbpq' | 'catpaw' | 'jar' | 'html' | 'python'
   /** 第三方站点扩展参数（TVBox 的 ext 原样存成 JSON 字符串） */
   ext?: string
+  /** 订阅解析时识别为不可用/不支持的站点，保留记录用于展示「跳过 N」和原因 */
+  disabledReason?: string
+  /** 网页规则站的 TVBox rules 原始 JSON 字符串 */
+  rules?: string
+  /** 来源订阅配置地址（相对路径 jar / html 规则解析基准） */
+  configUrl?: string
+  /** Java Spider 根 spider /站点 spider 类名 */
+  spider?: string
+  /** Java Spider 站点 jar 地址 */
+  jar?: string
+  /** Java Spider 在订阅里的站点 key（对应 csp_ 后面的名字） */
+  runtimeKey?: string
+  /** 网页规则站请求头 JSON 字符串 */
+  header?: string
   /** 上次同步时间 */
   syncedAt?: number
 }
@@ -432,6 +446,16 @@ export interface SiteHealth {
   ok: boolean
   ms: number
   error?: string
+  /** 站点类型：cms / jar / html / ... */
+  kind?: string
+  /** 运行时状态描述（含 Java Spider / 网页规则解析等） */
+  runtime?: string
+}
+
+export interface RuntimeProbe {
+  java: { ok: boolean; backend?: string; error?: string }
+  python: { ok: boolean; error?: string }
+  js: { ok: boolean; error?: string }
 }
 
 export interface ReleaseItem {

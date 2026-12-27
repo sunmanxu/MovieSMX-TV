@@ -34,6 +34,8 @@ async function start(): Promise<void> {
     document.documentElement.classList.add('tv-mode')
     document.documentElement.dataset.tv = '1'
     await import('./styles/tv.css')
+    const { installTvCompat } = await import('./tv/tvCompat')
+    installTvCompat()
   }
   // 先确定手机/平板布局，再填好 window.api 与本地数据，最后渲染，避免首帧样式跳变
   initLayout()

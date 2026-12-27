@@ -130,7 +130,17 @@ function sortLane(list: ChronEntry[], sort: ChronSort, universe: IpUniverse): Ch
   return out
 }
 
-function ChronCard({ entry, hot, bigPoster }: { entry: ChronEntry; hot?: boolean; bigPoster?: boolean }): JSX.Element {
+function ChronCard({
+  entry,
+  hot,
+  bigPoster,
+  directStatic
+}: {
+  entry: ChronEntry
+  hot?: boolean
+  bigPoster?: boolean
+  directStatic?: boolean
+}): JSX.Element {
   const v = entry.vod
   const ratings = useStore((s) => s.ratings)
   const hint = ratings[metaKeyOf(v.name, v.year ?? '')]
@@ -151,6 +161,11 @@ function ChronCard({ entry, hot, bigPoster }: { entry: ChronEntry; hot?: boolean
     if (busy) return
     if (direct) {
       navigate(to, { state: v })
+      return
+    }
+    if (directStatic) {
+      // 电视端直接进详情页解析，单页内单次查询；连点不同卡片时只保留当前详情页，不再排队后一起跳转
+      navigate(`/detail/ipstatic/${encodeURIComponent(v.vodId)}`, { state: v })
       return
     }
     setBusy(true)
@@ -246,6 +261,7 @@ interface Props {
   sort: ChronSort
   universe: IpUniverse | 'all'
   bigPoster?: boolean
+  directStatic?: boolean
   loading: boolean
   scanRunning: boolean
   scanDone: number
@@ -259,6 +275,7 @@ export function IpChronicle({
   sort,
   universe,
   bigPoster = false,
+  directStatic = false,
   loading,
   scanRunning,
   scanDone,
@@ -361,6 +378,7 @@ export function IpChronicle({
                   entry={entry}
                   hot={lane.newest >= 2025 && entry.year === lane.newest}
                   bigPoster={bigPoster}
+                  directStatic={directStatic}
                 />
               ))}
             </div>

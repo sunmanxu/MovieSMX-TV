@@ -149,6 +149,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(LanPlugin.class);
         registerPlugin(TvVoicePlugin.class);
         registerPlugin(TvSearchQrPlugin.class);
+        registerPlugin(TvSpiderPlugin.class);
         super.onCreate(savedInstanceState);
         tvEdition = "cn.sunmanxu.moviesmx.tv".equals(getPackageName());
         handleFollowIntent(getIntent());

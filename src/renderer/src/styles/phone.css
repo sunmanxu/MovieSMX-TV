@@ -156,7 +156,7 @@ textarea {
 
 .drawer-scrim {
   position: fixed;
-  inset: 0;
+  top: 0; right: 0; bottom: 0; left: 0;
   z-index: 88;
   background: rgba(0, 0, 0, 0.52);
   opacity: 0;
@@ -975,7 +975,7 @@ textarea {
 /* ---------------------------------------------------------------- 播放页 */
 
 .player-page {
-  inset: var(--inset-top) var(--inset-right) var(--inset-bottom) var(--inset-left);
+  top: var(--inset-top); right: var(--inset-right); bottom: var(--inset-bottom); left: var(--inset-left);
 }
 
 /* Artplayer 自身全屏（视频满屏）时同理 */
@@ -2070,7 +2070,7 @@ body.mx-idle .player-top {
  */
 .inst-mask {
   position: fixed;
-  inset: 0;
+  top: 0; right: 0; bottom: 0; left: 0;
   z-index: 86;
   display: grid;
   place-items: center;
@@ -2255,7 +2255,7 @@ body.mx-idle .player-top {
 /* 扫码弹层：二维码放白底上，别用深色菜单底，扫不出来 */
 .qr-mask {
   position: fixed;
-  inset: 0;
+  top: 0; right: 0; bottom: 0; left: 0;
   z-index: 60;
   display: flex;
   align-items: center;
@@ -2801,7 +2801,7 @@ body.mx-idle .player-top {
 
 .db-img img {
   position: absolute;
-  inset: 0;
+  top: 0; right: 0; bottom: 0; left: 0;
   width: 100%;
   height: 100%;
   object-fit: cover;
@@ -2924,7 +2924,7 @@ body.mx-idle .player-top {
 .actor-mask,
 .detail-page > .actor-mask {
   position: fixed;
-  inset: 0;
+  top: 0; right: 0; bottom: 0; left: 0;
   z-index: 200;
   display: flex;
   align-items: flex-end;
@@ -3123,7 +3123,7 @@ body.mx-idle .player-top {
 
 .actor-work-noimg {
   position: absolute;
-  inset: 0;
+  top: 0; right: 0; bottom: 0; left: 0;
   display: grid;
   place-items: center;
   font-size: 20px;
@@ -3147,7 +3147,7 @@ body.mx-idle .player-top {
 
 .actor-work-busy {
   position: absolute;
-  inset: 0;
+  top: 0; right: 0; bottom: 0; left: 0;
   z-index: 2;
   display: grid;
   place-items: center;
@@ -4103,7 +4103,7 @@ body.mx-idle .player-gear-btn:not(.open) {
 }
 .player-sub-panel {
   position: absolute;
-  inset: 0;
+  top: 0; right: 0; bottom: 0; left: 0;
   z-index: 34;
   display: flex;
   align-items: center;
@@ -4204,7 +4204,7 @@ body.mx-idle .player-gear-btn:not(.open) {
 .local-thumb.has-poster::after {
   content: '';
   position: absolute;
-  inset: 0;
+  top: 0; right: 0; bottom: 0; left: 0;
   background: linear-gradient(180deg, rgba(0, 0, 0, 0.05) 40%, rgba(0, 0, 0, 0.62) 100%);
   pointer-events: none;
 }

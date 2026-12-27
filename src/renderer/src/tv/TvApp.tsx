@@ -6,6 +6,7 @@ import logo64 from '@/assets/logo-64.png'
 import marvelLogo from '@/assets/marvel-logo.svg'
 import dcLogo from '@/assets/dc-logo.svg'
 import { useTvRemote } from './tvFocus'
+import { installTvFocusRing } from './tvFocusRing'
 import { TvHome } from './TvHome'
 import { TvSearch } from './TvSearch'
 import { TvHistory } from './TvHistory'
@@ -43,13 +44,27 @@ function TvLayout(): JSX.Element {
   pathRef.current = location.pathname
 
   useTvRemote()
+  // 全局单层悬浮焦点框：跟随当前焦点元素，替代每个元素自己 :focus 上的 box-shadow + scale
+  useEffect(() => installTvFocusRing(), [])
 
   // 换页后回到顶部，并把焦点交给页面里的默认按钮
   useEffect(() => {
     window.scrollTo(0, 0)
+    const main = document.querySelector<HTMLElement>('.tv-main')
+    if (main) main.scrollTop = 0
     const scroller = document.querySelector<HTMLElement>('.tv-scroll')
     if (scroller) scroller.scrollTop = 0
   }, [location.pathname])
+
+  // 已在首页时再次选中顶栏「首页」：直接把整页拉回最顶，保留 Hero 完整可读
+  const onNavClick = (to: string): void => {
+    if (location.pathname === to) {
+      const main = document.querySelector<HTMLElement>('.tv-main')
+      if (main) main.scrollTop = 0
+      return
+    }
+    navigate(to)
+  }
 
   useEffect(() => {
     const back = (): string => {
@@ -77,11 +92,11 @@ function TvLayout(): JSX.Element {
     <div className={`tv-app${inPlayer ? ' is-player' : ''}${inDetail ? ' is-detail' : ''}`}>
       {!inPlayer && !inDetail ? (
         <header className="tv-header">
-          <button type="button" className="tv-brand" data-tv-focus onClick={() => navigate('/')}>
+          <div className="tv-brand" aria-hidden="true">
             <img src={logo64} alt="" />
             <span>MovieSMX</span>
             <em>TV</em>
-          </button>
+          </div>
           <nav className="tv-nav" aria-label="主导航">
             {NAV.map((item) => {
               const active = item.match(location.pathname)
@@ -91,10 +106,9 @@ function TvLayout(): JSX.Element {
                   type="button"
                   className={`tv-nav-item${active ? ' active' : ''}${item.logo ? ' has-logo' : ''}`}
                   data-tv-focus
-                  data-tv-default={item.to === '/' && location.pathname === '/' ? '1' : undefined}
                   aria-label={item.label}
                   title={item.label}
-                  onClick={() => navigate(item.to)}
+                  onClick={() => onNavClick(item.to)}
                 >
                   {item.logo === 'marvel' ? (
                     <span className="tv-nav-logo is-marvel">
@@ -131,6 +145,8 @@ function TvLayout(): JSX.Element {
             <Route path="*" element={<TvHome />} />
           </Routes>
         </Suspense>
+        {/* 焦点环挂载层：放在 .tv-main 滚动内容里，页面滚动时环跟着内容一起移动 */}
+        <div className="tv-focus-ring-host" aria-hidden="true" />
       </main>
       {toastText ? <div className="toast tv-toast">{toastText}</div> : null}
     </div>

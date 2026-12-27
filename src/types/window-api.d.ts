@@ -91,6 +91,7 @@ declare global {
       /** 精选好片：跨榜单抽一屏名作；每搜完一批回调一次，先出的先铺 */
       curatedMix: (n: number, salt: number, onPartial?: (list: Vod[]) => void) => Promise<Vod[]>
       search: (wd: string, streamId?: string) => Promise<VodBundle[]>
+      quickSearch: (wd: string) => Promise<VodBundle[]>
       onSearchChunk: (fn: (streamId: string, bundles: VodBundle[]) => void) => () => void
       detail: (siteId: string, vodId: string) => Promise<VodDetail | null>
       play: (siteId: string, vodId: string, name?: string) => Promise<PlayPayload>
@@ -316,6 +317,7 @@ declare global {
       }
       diagnostics: {
         siteHealth: () => Promise<SiteHealth[]>
+        runtimeStatus: () => Promise<import('@shared/types').RuntimeProbe>
         cacheInfo: () => Promise<{ keys: number; bytes: number; images: number }>
         clearCaches: () => Promise<{ clearedKeys: number; clearedImages: number; message: string }>
         crashList: () => Promise<{ at: number; msg: string; stack?: string }[]>

@@ -1,11 +1,14 @@
-import type { ReleaseItem, SiteHealth } from '@shared/types'
+import type { ReleaseItem, RuntimeProbe, SiteHealth } from '@shared/types'
 import { JsonFile } from './store'
 import { subsStore } from './stores'
 import { activeSites } from './service'
-import { httpRequestText } from './http'
+import { httpRequestText, httpText } from './http'
 import { clearImageDisk, clearImageMem, coverCacheInfo } from './imgCache'
 import { saf } from './saf'
 import { listReleases } from './update'
+import { probeHtmlSite } from './htmlRules'
+import { probeSpiderSite, spiderRuntimeStatus } from './spider'
+import { localRuntimeBase } from './localPorts'
 
 interface CrashEntry {
   at: number
@@ -70,14 +73,15 @@ export async function exportCrashLog(): Promise<{ ok: boolean; name?: string; er
   return r.ok ? { ok: true, name: r.name } : { ok: false, error: r.error || '导出失败' }
 }
 
-/** 数据源健康探测：并发 4 路，5 秒超时 */
+/** 数据源健康探测：覆盖 CMS / 网页规则站 / Java Spider，并发 4 路，5 秒超时 */
 export async function siteHealth(): Promise<SiteHealth[]> {
   const siteNames = new Map<string, string>()
   for (const sub of subsStore.get()) {
     for (const s of sub.sites) siteNames.set(s.id, sub.name)
   }
-  // 健康检查只探 CMS 直连站，脚本源 / M3U / 猫源不走苹果 CMS 探测接口
-  const sites = activeSites().filter((s) => !s.kind || s.kind === 'cms')
+  const sites = activeSites().filter(
+    (s) => !s.kind || s.kind === 'cms' || s.kind === 'html' || s.kind === 'jar'
+  )
   const out: SiteHealth[] = new Array(sites.length)
   let idx = 0
   async function worker(): Promise<void> {
@@ -86,6 +90,37 @@ export async function siteHealth(): Promise<SiteHealth[]> {
       if (i >= sites.length) return
       const s = sites[i]!
       const api = String(s.api || '')
+      const siteName = siteNames.get(s.id) || ''
+      if (s.kind === 'html') {
+        const r = await probeHtmlSite(s, 5000)
+        out[i] = {
+          id: s.id,
+          name: s.name,
+          siteName,
+          api,
+          ok: r.ok,
+          ms: r.ms,
+          error: r.error,
+          kind: 'html',
+          runtime: 'HTML 规则解析（DOMParser）'
+        }
+        continue
+      }
+      if (s.kind === 'jar') {
+        const r = await probeSpiderSite(s, 6000)
+        out[i] = {
+          id: s.id,
+          name: s.name,
+          siteName,
+          api,
+          ok: r.ok,
+          ms: r.ms,
+          error: r.error,
+          kind: 'jar',
+          runtime: r.runtime
+        }
+        continue
+      }
       const url = api.includes('?') ? `${api}&ac=list` : `${api}?ac=list`
       const t0 = Date.now()
       try {
@@ -94,27 +129,48 @@ export async function siteHealth(): Promise<SiteHealth[]> {
         out[i] = {
           id: s.id,
           name: s.name,
-          siteName: siteNames.get(s.id) || '',
+          siteName,
           api,
           ok,
           ms: Date.now() - t0,
-          error: ok ? undefined : r.status >= 300 ? `HTTP ${r.status}` : '空响应'
+          error: ok ? undefined : r.status >= 300 ? `HTTP ${r.status}` : '空响应',
+          kind: 'cms',
+          runtime: 'CMS HTTP（支持 JSON / XML 自动识别）'
         }
       } catch (e) {
         out[i] = {
           id: s.id,
           name: s.name,
-          siteName: siteNames.get(s.id) || '',
+          siteName,
           api,
           ok: false,
           ms: Date.now() - t0,
-          error: (e as Error)?.message || '连接失败'
+          error: (e as Error)?.message || '连接失败',
+          kind: 'cms',
+          runtime: 'CMS HTTP（支持 JSON / XML 自动识别）'
         }
       }
     }
   }
   await Promise.all(Array.from({ length: Math.min(4, sites.length) }, () => worker()))
   return out.filter(Boolean)
+}
+
+/** 返回各运行时当前可用状态（设置页/自测用） */
+export async function runtimeProbe(): Promise<RuntimeProbe> {
+  const spider = await spiderRuntimeStatus(true)
+  let jsOk = false
+  try {
+    const pong = await httpText(`${localRuntimeBase()}/ping`, { timeout: 1200, retries: 0 })
+    jsOk = pong.includes('true')
+  } catch {
+    jsOk = false
+  }
+  return {
+    java: { ok: spider.ok, backend: spider.backend, error: spider.error },
+    python: { ok: false, error: 'TV 端未内置 Python 运行时，.py 规则源导入时自动跳过' },
+    js: jsOk ? { ok: true } : { ok: false, error: '内置 Node 脚本运行时未响应' }
+  }
 }
 
 const CACHE_KEYS = [
