@@ -1,11 +1,16 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import type { CSSProperties } from 'react'
-import { imgUrl } from '@/lib/img'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { imgUrl, isCoverLoaded, markCoverLoaded } from '@/lib/img'
 import { metaKeyOf } from '@/lib/rating'
 import { altPics } from '@/lib/picFix'
-import { SLIM } from '@/lib/slim'
-import { forgetNativeFail, hostBlocked, nativeImage, nativeImgMode, noteImgFail, setNativeImgMode } from '@native/imgCache'
 import { touchRating, useStore } from '@/store'
+import { acquireImageSlot } from '@/lib/imgQueue'
+import {
+  forgetNativeFail,
+  nativeImage,
+  nativeImgMode,
+  peekNativeImage,
+  setNativeImgMode
+} from '@native/imgCache'
 
 interface Props {
   src?: string
@@ -20,16 +25,11 @@ interface Props {
   className?: string
   /** 关掉就不显示豆瓣/烂番茄角标（播放页里的小图不需要） */
   noBadge?: boolean
+  /** 首屏优先卡：不等观察器，挂载即排队下载 */
+  eager?: boolean
 }
 
 const isHttp = (u: string): boolean => /^https?:\/\//i.test(u)
-
-/** 片名 → 色相：同一部片每次开机都是同一个颜色，整屏占位才不会一片死灰 */
-function hueOf(s: string): number {
-  let h = 0
-  for (let i = 0; i < s.length; i += 1) h = (h * 31 + s.charCodeAt(i)) % 360
-  return h
-}
 
 /**
  * 海报：图挂了就退化成首字占位，不留一片空白。
@@ -37,14 +37,21 @@ function hueOf(s: string): number {
  * 这里不用原生 loading="lazy"（它只在快进屏幕时才开始下载，一滚就得等），
  * 改成自己提前 1000px 预取封面 + 评分：滚动到的时候图已经在磁盘缓存里了。
  *
- * 取图是一条链：本地缓存 → 原图直连 → 同片别站的海报 → 首字占位。
- * 加中间那两级是因为主进程偶尔拿不到某张图（图床针对 UA/超时），
- * 而渲染进程直连往往能拿到；实在不行还有别的站的图。
+ * 取图是一条链：本地缓存 → 原图直连 → 同片别站的海报 → 原生通道兜底 → 首字占位。
+ * 原生通道来自平板版：部分安卓/鸿蒙 WebView 会拦图床或校验 UA/Referer，
+ * WebView 直连失败一次后整屏切到 CapacitorHttp 原生取图转 blob，避免满屏只有首字。
+ * 手机版新增的 6 并发顺序队列保留，靠前的卡片先排队、先出图。
  */
-export function Poster({ src, name, year, sub, siteId, vodId, className, noBadge }: Props): JSX.Element {
+export function Poster({ src, name, year, sub, siteId, vodId, className, noBadge, eager }: Props): JSX.Element {
+  const nativeDefault = nativeImgMode()
+  const initialHttp = Boolean(src && isHttp(src))
+  const initialBlob = nativeDefault && initialHttp ? peekNativeImage(src as string) : ''
+  const initialDirectLoaded =
+    Boolean(src) && (!nativeDefault || !initialHttp) && isCoverLoaded(src)
   const [broken, setBroken] = useState(false)
   const [near, setNear] = useState(false)
-  const [loaded, setLoaded] = useState(false)
+  // 本次会话已经显示过 / 内存里已经有 blob：挂载即出图，不闪灰色骨架
+  const [loaded, setLoaded] = useState(Boolean(initialBlob) || initialDirectLoaded)
   /** 同片别站的海报，原图彻底废了才用 */
   const [alts, setAlts] = useState<string[]>([])
   /** 当前试到链路第几级 */
@@ -54,17 +61,41 @@ export function Poster({ src, name, year, sub, siteId, vodId, className, noBadge
   const retryRef = useRef(0)
   const askedAlt = useRef(false)
   /** 原生通道取回来的 blob 地址：WebView 直连失败后用它顶上 */
-  const [blobSrc, setBlobSrc] = useState('')
+  const [blobSrc, setBlobSrc] = useState(initialBlob)
   const nativeTried = useRef(false)
-  /** 全局模式：一旦某张图直连失败，后面整屏都改走原生通道，不再一张张等超时 */
-  const [nativeOn, setNativeOn] = useState(nativeImgMode())
+  /** 全局模式：安卓端都走原生通道（带磁盘缓存）；其他环境直连失败后也会切过来 */
+  const [nativeOn, setNativeOn] = useState(nativeDefault)
   const box = useRef<HTMLDivElement>(null)
+  /** 是否拿到了全局下载队列的名额（按卡片顺序排队，靠前的先下） */
+  const [gate, setGate] = useState(false)
+  const releaseRef = useRef<(() => void) | null>(null)
+  const releaseSlot = useCallback((): void => {
+    const rel = releaseRef.current
+    releaseRef.current = null
+    if (rel) rel()
+    setGate(false)
+  }, [])
   const key = year !== undefined ? metaKeyOf(name, year) : ''
   const rating = useStore((s) => (key ? s.ratings[key] : undefined))
 
-  useEffect(() => {
+  /*
+   * 首屏这几排不等 IntersectionObserver 回调（它在布局之后才派发，白白晚一两拍）：
+   * 挂载时同步量一次位置，在预取范围内就当场点亮；屏幕外的才交给观察器。
+   */
+  useLayoutEffect(() => {
     const el = box.current
+    if (eager) {
+      setNear(true)
+      return
+    }
     if (!el || near) return
+    const r = el.getBoundingClientRect()
+    const vh = window.innerHeight || 800
+    const margin = 700
+    if (r.bottom > -margin && r.top < vh + margin) {
+      setNear(true)
+      return
+    }
     // 老环境没有 IntersectionObserver 就直接加载，不至于白屏
     if (typeof IntersectionObserver === 'undefined') {
       setNear(true)
@@ -77,29 +108,30 @@ export function Poster({ src, name, year, sub, siteId, vodId, className, noBadge
           io.disconnect()
         }
       },
-      { rootMargin: '600px 0px' }
+      { rootMargin: `${margin}px 0px` }
     )
     io.observe(el)
     return () => io.disconnect()
-  }, [near])
+  }, [near, eager])
 
   // 滚进预取范围再去问评分，别一上来就把几百个片名砸给豆瓣
   useEffect(() => {
-    if (!SLIM.douban) return
     if (!near || noBadge) return
     void touchRating(name, year ?? '', sub ?? '')
   }, [near, noBadge, name, year, sub])
 
   // 链路：缓存版原图 → 直连原图 → 别站海报（走缓存）
-  // 已经判死不通的图床不再往链上塞，否则每张图都要等一轮 WebView 超时
   const chain: string[] = []
-  if (src) {
-    const direct = imgUrl(src)
-    if (direct) chain.push(direct)
-    if (isHttp(src) && direct !== src && !hostBlocked(src)) chain.push(src)
+  const pushChain = (u: string): void => {
+    if (u && !chain.includes(u)) chain.push(u)
   }
-  for (const a of alts) chain.push(imgUrl(a))
+  if (src) {
+    pushChain(imgUrl(src))
+    if (isHttp(src)) pushChain(src)
+  }
+  for (const a of alts) pushChain(imgUrl(a))
   const finalSrc = chain[idx] ?? ''
+  const useNative = nativeOn && isHttp(finalSrc)
 
   /** 全链都走不通：最后试一次原生通道取图；连它也失败才认输给首字占位 */
   const giveUp = useCallback((): void => {
@@ -113,13 +145,15 @@ export function Poster({ src, name, year, sub, siteId, vodId, className, noBadge
           setNativeImgMode(true)
           setNativeOn(true)
         } else {
+          releaseSlot()
           setBroken(true)
         }
       })
       return
     }
+    releaseSlot()
     setBroken(true)
-  }, [src])
+  }, [src, releaseSlot])
 
   /** 往下退一级：链走完了再去捞别站海报，最后才认输显示首字 */
   const stepDown = useCallback((): void => {
@@ -131,30 +165,19 @@ export function Poster({ src, name, year, sub, siteId, vodId, className, noBadge
     }
     if (!askedAlt.current && siteId && vodId) {
       askedAlt.current = true
+      const baseLen = chain.length
       void altPics(name, siteId, vodId).then((list) => {
-        if (list.length) setAlts(list)
-        else giveUp()
+        if (list.length) {
+          setAlts(list)
+          setIdx(baseLen)
+        } else {
+          giveUp()
+        }
       })
       return
     }
     giveUp()
   }, [idx, chain.length, name, siteId, vodId, giveUp])
-
-  // 已经切到原生模式：滚进视野就直接走原生通道，不再先等 WebView 失败一轮
-  useEffect(() => {
-    if (!near || !nativeOn || blobSrc || !src || !isHttp(src)) return
-    let alive = true
-    void nativeImage(src).then((u) => {
-      if (!alive) return
-      if (u) {
-        setBlobSrc(u)
-        setBroken(false)
-      }
-    })
-    return () => {
-      alive = false
-    }
-  }, [near, nativeOn, src, blobSrc])
 
   /**
    * 图挂了先原地重试两次再说。
@@ -163,30 +186,47 @@ export function Poster({ src, name, year, sub, siteId, vodId, className, noBadge
    */
   const retryLater = (): boolean => {
     const n = retryRef.current
-    if (n >= 1) return false
+    if (n >= 2) return false
     retryRef.current = n + 1
     setLoaded(false)
-    window.setTimeout(() => setRetry((v) => v + 1), 1200)
+    window.setTimeout(
+      () => setRetry((v) => v + 1),
+      n === 0 ? 1400 : 3800
+    )
     return true
   }
 
-  // 图床整条链路都不通（host 已判死）：不再干等，直接去试别站海报，再不行画本地海报
-  const kickEmpty = useRef(false)
+  // 走原生通道时拿到下载队列名额后直接取图（先查内存/磁盘缓存），不再先等 WebView 失败一轮
   useEffect(() => {
-    if (!near || !src || chain.length > 0 || kickEmpty.current) return
-    kickEmpty.current = true
-    stepDown()
-  }, [near, src, chain.length, stepDown])
+    if (!near || !useNative || !gate || blobSrc || loaded || broken || !finalSrc) return
+    nativeTried.current = true
+    let alive = true
+    void nativeImage(finalSrc).then((u) => {
+      if (!alive) return
+      if (u) {
+        setBlobSrc(u)
+        setBroken(false)
+      } else {
+        releaseSlot()
+        forgetNativeFail(finalSrc)
+        if (!retryLater()) stepDown()
+      }
+    })
+    return () => {
+      alive = false
+    }
+  }, [near, useNative, gate, finalSrc, blobSrc, loaded, broken, releaseSlot, stepDown, retry])
 
   // 地址有时候既不 load 也不 error（图床把请求挂住），光靠 onError 会留一块空白。
   // 给 8 秒再不出图就先原地重试，重试用完才往下退一级。
   useEffect(() => {
-    if (!near || loaded || broken || blobSrc || !finalSrc) return
+    if (!near || loaded || broken || blobSrc || useNative || !finalSrc) return
     const t = window.setTimeout(() => {
+      releaseSlot()
       if (!retryLater()) stepDown()
     }, 8000)
     return () => window.clearTimeout(t)
-  }, [near, loaded, broken, blobSrc, finalSrc, retry, stepDown])
+  }, [near, loaded, broken, blobSrc, useNative, finalSrc, retry, stepDown, releaseSlot])
 
   /**
    * 认输之后别钉死。开机那一瞬间几百张图一起进场，图床稍微慢半拍就会有一批判死，
@@ -218,58 +258,91 @@ export function Poster({ src, name, year, sub, siteId, vodId, className, noBadge
       window.clearTimeout(t)
       document.removeEventListener('visibilitychange', onShow)
     }
-  }, [broken])
+  }, [broken, src])
 
-  const show = !broken && Boolean(blobSrc || finalSrc)
   // 重试时给 URL 挂个小尾巴：换一次浏览器缓存键，免得又拿到刚才那个 404
   const imgSrc = retry > 0 ? `${finalSrc}${finalSrc.includes('?') ? '&' : '?'}rt=${retry}` : finalSrc
-  /** 原生通道取回的 blob 优先，WebView 直连地址兜底 */
-  const shownSrc = blobSrc || imgSrc
+  /** 原生通道取回的 blob 优先；切到原生模式后直连地址不再渲染，等 blob 回来 */
+  const shownSrc = blobSrc || (useNative ? '' : imgSrc)
+  const show = !broken && Boolean(blobSrc || imgSrc) && Boolean(shownSrc)
+  // 图还没到位时别把大字首字亮出来（一屏大字母看着像"封面挂了"），换成微光骨架
+  const loading = near && !loaded && !broken && Boolean(blobSrc || imgSrc)
+
+  // 要下载时才去排队拿名额；拿到才开始渲染 <img> 或发原生取图请求
+  const wantImg = near && !broken && !loaded && Boolean(blobSrc || imgSrc)
+  useEffect(() => {
+    if (!wantImg) return
+    let live = true
+    const ticket = acquireImageSlot()
+    ticket.promise.then((release) => {
+      if (!live) {
+        release()
+        return
+      }
+      releaseRef.current = release
+      setGate(true)
+    })
+    return () => {
+      live = false
+      ticket.cancel()
+      const rel = releaseRef.current
+      releaseRef.current = null
+      if (rel) rel()
+      setGate(false)
+    }
+  }, [wantImg, imgSrc])
+
   return (
-    <div className={`poster${className ? ` ${className}` : ''}`} ref={box}>
-      {/* 占位常驻在最底层：图没到位时它顶着，图淡入后自然盖住 */}
-      <span className="poster-ph" style={{ ['--ph-h']: `${hueOf(name)}` } as CSSProperties}>
-        {name.slice(0, 1)}
-      </span>
-      {show && near ? (
+    <div className={`poster${loading ? ' is-loading' : ''}${className ? ` ${className}` : ''}`} ref={box}>
+      {/* 占位常驻在最底层：加载中是微光骨架，真失败才退成首字 */}
+      <span className="poster-ph">{name.slice(0, 1)}</span>
+      {show && near && (blobSrc || gate || loaded) ? (
         <img
           key={blobSrc || retry}
           className={loaded ? 'in' : ''}
           src={shownSrc}
           alt={name}
+          draggable={false}
+          onDragStart={(e) => e.preventDefault()}
           decoding="async"
           referrerPolicy="no-referrer"
+          ref={(el) => {
+            if (!el) return
+            try {
+              ;(el as HTMLImageElement & { fetchPriority?: string }).fetchPriority = eager ? 'high' : 'auto'
+            } catch {
+              /* 老内核不认这个属性 */
+            }
+          }}
           onLoad={() => {
             retryRef.current = 0
+            markCoverLoaded(src)
+            releaseSlot()
             setLoaded(true)
           }}
           onError={() => {
-            // 已经在画原生取回的 blob：这时报错说明 blob 本身废了，直接认输，别重试
+            releaseSlot()
+            // 已经在画原生取回的 blob：这时报错说明 blob 本身废了，直接认输
             if (blobSrc) {
               setBroken(true)
               return
             }
-            // 已切到原生模式：直连失败是预期内的，等原生那边结果，不做原地重试
-            if (nativeOn) {
+            // 已切到原生模式：直连失败是预期内的，等原生那边结果
+            if (useNative) {
               giveUp()
-              return
-            }
-            // 这个图床短时间内连着挂两次：判定这台电视到不了它，直接画本地海报
-            if (src && isHttp(src) && noteImgFail(src)) {
-              setBroken(true)
               return
             }
             if (!retryLater()) stepDown()
           }}
         />
       ) : null}
-      {!noBadge && SLIM.douban && rating?.douban ? (
+      {!noBadge && rating?.douban ? (
         <span className="badge-douban" title={`豆瓣 ${rating.douban} 分`}>
           <span className="bd-num">{rating.douban.toFixed(1)}</span>
           <span className="bd-tag">豆瓣</span>
         </span>
       ) : null}
-      {!noBadge && SLIM.douban && rating?.tomato ? (
+      {!noBadge && rating?.tomato ? (
         <span className="badge-tomato" title={`烂番茄新鲜度 ${rating.tomato}%`}>
           🍅 {rating.tomato}%
         </span>

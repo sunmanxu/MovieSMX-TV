@@ -1,38 +1,44 @@
 import { Capacitor } from '@capacitor/core'
 import { StatusBar, Style } from '@capacitor/status-bar'
 import { App as CapApp } from '@capacitor/app'
-import { bootStores } from './stores'
-import { seedPreset } from './service'
+import { bootStores, getSettings } from './stores'
+import { ensureInternalCatPaw, seedPreset } from './service'
 import { buildApi } from './api'
 import { setImmersive } from './shell'
-import { resolveDanmakuBase } from './danmaku'
+import { bootSync } from './cloudSync'
+import { bootPrivacy } from './privacy'
+import { bootLocal } from './localMedia'
+import { bootDownloads } from './downloads'
+import { bootNas } from './nas'
+import { setDanmakuBases, setDanmakuOnlyDandan } from './danmaku'
+import { installCrashLogging } from './diagnostics'
+import { localNativePort } from './localPorts'
 
 let booted = false
 
 /**
- * 弹幕服务预热。
+ * 内置弹幕服务预热。
  *
- * 电视版不打包 Node，弹幕走局域网里的 danmu-api：家里 PC（9322→9321 转发）和 NAS
- * （Docker 那份）谁在就用谁。这里开机挑一台能应答的，只写日志、不阻塞渲染。
+ * App 里打包了 Node 运行时（danmu-api），启动时由插件在后台线程拉起，监听 127.0.0.1:9421。
+ * Node 解压 + 加载依赖要一两秒，这期间进播放页会取不到弹幕。这里先探一遍端口，
+ * 只写日志、不阻塞渲染；真正请求时 danmaku.ts 自己还会重试。
  */
-function warmDanmaku(): void {
+function warmDanmakuNode(): void {
   if (!Capacitor.isNativePlatform()) return
-  void resolveDanmakuBase().then((base) => {
-    console.log(`[danmu] 使用 ${base}`)
-    let n = 0
-    const probe = async (): Promise<void> => {
-      n++
-      try {
-        // 拿不到数据没关系，只要有 HTTP 响应就说明服务在
-        const res = await fetch(`${base}/api/cache/animes`, { method: 'GET' })
-        console.log(`[danmu] ${base} 就绪（第 ${n} 次探测，HTTP ${res.status}）`)
-        return
-      } catch {
-        if (n < 6) window.setTimeout(() => void probe(), 1500)
-      }
+  let n = 0
+  const probe = async (): Promise<void> => {
+    n++
+    try {
+      // 拿不到数据没关系，只要有 HTTP 响应就说明服务已经在监听
+      const res = await fetch(`http://127.0.0.1:${localNativePort(9421)}/api/cache/animes`, { method: 'GET' })
+      console.log(`[danmu] 内置服务就绪（第 ${n} 次探测，HTTP ${res.status}）`)
+      return
+    } catch {
+      if (n < 25) window.setTimeout(() => void probe(), 800)
+      else console.warn('[danmu] 内置服务 20 秒未就绪，弹幕会退回局域网地址')
     }
-    window.setTimeout(() => void probe(), 200)
-  })
+  }
+  window.setTimeout(() => void probe(), 600)
 }
 
 async function setupNative(): Promise<void> {
@@ -69,11 +75,22 @@ async function setupNative(): Promise<void> {
 export async function bootstrap(): Promise<void> {
   if (booted) return
   booted = true
-  await bootStores()
+  await Promise.all([
+    bootStores(),
+    bootSync(),
+    bootPrivacy(),
+    bootLocal(),
+    bootDownloads(),
+    bootNas(),
+    installCrashLogging()
+  ])
   seedPreset()
+  void ensureInternalCatPaw()
+  setDanmakuBases(getSettings().danmakuBases || [])
+  setDanmakuOnlyDandan(getSettings().danmakuOnlyDandan === true)
   ;(window as unknown as { api: Window['api'] }).api = buildApi()
   if (Capacitor.isNativePlatform()) {
     await setupNative()
-    warmDanmaku()
+    warmDanmakuNode()
   }
 }

@@ -1,7 +1,13 @@
 <?xml version='1.0' encoding='utf-8'?>
 <resources>
-    <string name="app_name">MovieSMX 电视版</string>
-    <string name="title_activity_main">MovieSMX 电视版</string>
-    <string name="package_name">cn.sunmanxu.moviesmx.tv</string>
-    <string name="custom_url_scheme">cn.sunmanxu.moviesmx.tv</string>
+    <string name="app_name">MovieSMX 融合版</string>
+    <string name="title_activity_main">MovieSMX 融合版</string>
+    <string name="package_name">cn.sunmanxu.moviesmx.unified</string>
+    <string name="custom_url_scheme">cn.sunmanxu.moviesmx.unified</string>
+    <string name="shortcut_continue_short">继续观看</string>
+    <string name="shortcut_continue_long">继续观看</string>
+    <string name="shortcut_search_short">搜索</string>
+    <string name="shortcut_search_long">搜索影片</string>
+    <string name="shortcut_douban_short">豆瓣</string>
+    <string name="shortcut_douban_long">豆瓣片单</string>
 </resources>

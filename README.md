@@ -1,274 +1,415 @@
-# MovieSMX 安卓电视版
+# MovieSMX 安卓手机版
 
-从平板版 `E:\Projects\smx-hall-mobile` fork，Capacitor 8 + React 18 + Vite + Artplayer + hls.js。
-目标：电视盒子 / Android TV 上的遥控器操作 + 低配性能 + 弹幕。
+MovieSMX 影视的安卓手机端，基于桌面版（Electron + React + TypeScript）改造，
+用 Capacitor 8 打包成原生 App。目标是一台竖屏手机上的沉浸式播放器：海报墙、聚合搜索、
+多片源自动换源、HLS 播放、弹幕。
 
-**当前状态：骨架已完成并已在实机跑通（安装、启动、采集站出数据、桌面 banner 可见）。六项改造尚未开始，下一步从遥控器焦点系统做起。**
+从平板版 `smx-hall-mobile`（`MovieSMX-Android-HD` 仓库）fork 出来：数据层、弹幕链路、
+系统栏处理整套复用，**只重做布局层**。两个工程包名不同，可以同时装在一台机器上。
 
-## 标识
+| 工程 | 包名 | 仓库 |
+| --- | --- | --- |
+| 平板版 | `cn.sunmanxu.moviesmx.tablet` | `MovieSMX-Android-HD` |
+| 手机版（本仓库） | `cn.sunmanxu.moviesmx.phone` | `MovieSMX-Android` |
 
-| 项 | 值 |
+## 和桌面版的关系
+
+| 层 | 做法 |
 | --- | --- |
-| 包名 / applicationId / namespace | `cn.sunmanxu.moviesmx.tv` |
-| 应用名 | MovieSMX 电视版 |
-| 版本 | `1.0.0` / `versionCode 1`（`src/native/version.ts`、`package.json`、`android/app/build.gradle` 三处一致） |
-| 签名 | `E:\Projects\_keys\moviesmx-tv.jks`，别名 `moviesmx`，密码 `smx7749`（已备份，与手机/平板签名分开） |
-| Java 包目录 | `android/app/src/main/java/cn/sunmanxu/moviesmx/tv/` |
+| 渲染层 `src/renderer` | 原样复用桌面版的 React 页面，只补触摸/尺寸适配（`styles/phone.css`） |
+| 契约层 | 沿用桌面版 `window.api` 的形状，页面代码基本不用改 |
+| 数据层 `src/native` | 重写：网络走 CapacitorHttp（原生 OkHttp，绕开 WebView 的 CORS 和防盗链），存储走 Filesystem 私有目录 |
+| 桌面专属能力 | 窗口控制、应用内更新、本地文件订阅等已移除或降级 |
 
-## 实机环境（本机电视实测，写代码按这个来）
+## 环境
 
-| 项 | 值 |
-| --- | --- |
-| 机型 | MiTV-MFTR0（小米电视），Android 11 |
-| 分辨率 / 密度 | 1920×1080 / density 320（xhdpi） |
-| CPU ABI | **只有 armeabi-v7a（32 位）** |
-| WebView | 83.0.4103.120 |
-| 无线调试 | `adb connect 192.168.31.209:5555` |
+- Node 20+、JDK 21、Android SDK（compileSdk 36、minSdk 24）
+- 手机开启「USB 调试」**和「USB 安装」**（HyperOS：开发者选项 → USB 安装，默认是关的，
+  不开会报 `INSTALL_FAILED_USER_RESTRICTED: Install canceled by user`）
 
-结论：`abiFilters` 必须带 `armeabi-v7a`，Vite `build.target` 按 `chrome83` 降级。
-
-## 和平板版的差异（fork 时已改）
-
-1. 包名 / 应用名 / 包目录全量改名，`strings.xml` 同步。
-2. `AndroidManifest.xml`：加 `android.software.leanback`（required=false）、`android.hardware.touchscreen`（required=false）、
-   `android.intent.category.LEANBACK_LAUNCHER`、`android:banner="@drawable/banner"`，屏幕方向固定 `landscape`。
-3. `res/drawable-xhdpi/banner.png`：320×180，电视桌面显示的就是这张（已实机确认出现）。
-4. **不打包 Node 运行时**：删掉 `@capawesome/capacitor-nodejs` 依赖、`src/renderer/public/nodejs`（36MB）、
-   `capacitor.config.json` 的 `plugins.Nodejs`。原因见下节。
-5. `abiFilters 'arm64-v8a', 'armeabi-v7a'`；APK 从平板版的 58MB 降到 **9.2MB**。
-6. `vite.config.ts` 的 `build.target` 从 `chrome110` 降到 `chrome83`。
-7. 弹幕地址顺序反转：先试 PC 局域网 `http://192.168.31.144:9322`，再试本机 `127.0.0.1:9321`。
-   `bootstrap.ts` 的开机预热改成探当前生效地址（原来是硬编码探 9321）。
-
-## 弹幕
-
-弹幕功能保留，**运行时不进盒子**：
-
-- 弹幕客户端整套逻辑（多源合并、去重、来源统计、手动搜弹幕）都在 `src/native/danmaku.ts`，一字未改，只调了地址顺序。
-- 服务跑在家里 PC 上：danmu-api 监听 `127.0.0.1:9321`，PC 上用 `netsh` 把 9322 转到 9321，防火墙放行 9322。
-  本机已验证 `http://192.168.31.144:9322` 返回 200。
-- 设置 → 弹幕服务 留空＝自动（先 PC、后本机）；填了地址就只用填的那个。
-- 电视盒子上开不了弹幕服务的唯一原因是 32 位：`libnode.so` 只有 arm64，平板版那套 58MB 的内置方案在本机电视上根本装不上。
-
-## 构建（每条命令都要重设环境变量，PowerShell 不保留状态）
+路径按本机习惯写在环境变量里即可：
 
 ```powershell
-$env:JAVA_HOME="E:\AI相关\工具\jdk-21"
-$env:ANDROID_HOME="E:\AndroidSDK\sdk"
-$env:ANDROID_NDK_HOME="E:\AndroidSDK\sdk\ndk\27.0.12077973"
-$env:Path="$env:JAVA_HOME\bin;E:\AndroidSDK\sdk\build-tools\35.0.0;E:\AndroidSDK\sdk\platform-tools;" + $env:Path
-
-cd E:\Projects\smx-hall-tv
-npx tsc --noEmit
-npx vite build
-npx cap sync android
-cd android; .\gradlew.bat assembleRelease
-
-cd ..
-zipalign -p -f 4 app-release-unsigned.apk release\aligned.apk
-apksigner sign --ks E:\Projects\_keys\moviesmx-tv.jks --ks-pass pass:smx7749 --key-pass pass:smx7749 --ks-key-alias moviesmx --out release\MovieSMX-TV-v1.0.0.apk release\aligned.apk
-adb connect 192.168.31.209:5555
-adb install -r release\MovieSMX-TV-v1.0.0.apk
+$env:ANDROID_HOME = "E:\AI相关\工具\android-sdk"
+$env:JAVA_HOME    = "E:\AI相关\工具\jdk-21"
+$env:Path         = "$env:JAVA_HOME\bin;$env:ANDROID_HOME\platform-tools;$env:Path"
 ```
 
-APK 产物放在 `release\`。`android/local.properties` 已写 `sdk.dir=E\:\\AndroidSDK\\sdk`（走 junction，避开中文路径的 NDK 报错）。
+## 构建与安装
 
-## 已知问题 / 下一步
+一条命令搞定（构建 → 同步 → 装到手机 → 冷启动）：
 
-**待做（按文档第 3 节的六项，顺序不要变）**
+```powershell
+.\scripts\install-debug.ps1
+```
 
-1. 遥控器焦点系统（`FocusNav` + `dispatchKeyEvent` + 返回键不退出）——最大工作量，先做。
-2. 布局改 10-foot UI：1920×1080 基准、overscan 5%、固定行海报墙、字号 1.4–1.6 倍、去掉 `backdrop-filter`。
-3. 播放页按键映射（左右快退快进、OK 暂停、返回退出、`FLAG_KEEP_SCREEN_ON` 已有）。
-4. 搜索：拼音首字母或手机扫码推送关键词。
+脚本会一边装一边轮询界面，HyperOS 弹出 `USB 安装提示` 时自动点「继续安装」——
+不点掉就是 `INSTALL_FAILED_USER_RESTRICTED`。手动等价步骤：
 
-**已实测确认的问题（要先解决，否则电视上等于没封面）**
+```powershell
+npm install
+npx vite build                 # 产物在 www/
+npx cap sync android           # 同步到 android/app/src/main/assets/public
+cd android
+.\gradlew.bat assembleDebug    # 产物 android/app/build/outputs/apk/debug/app-debug.apk
+adb install -r app\build\outputs\apk\debug\app-debug.apk
+adb shell pm clear cn.sunmanxu.moviesmx.phone   # 界面没更新时清一次 WebView 缓存
+```
 
-- 首页海报全空：封面图床 `ok.zuidapic.com` 在电视上 **TLS 连不通**（ping 通、443 握手挂住；
-  WebView fetch 超时、原生 OkHttp 报 `failed to connect ... after 8000ms`），PC 上同样是这个域名却返回 200 —— 本机 PC 的流量走 Clash（7890/TUN），电视没有代理。
-- 可选解法：①PC 上加一个图片代理（和 danmu-api 同一台机器，App 里把封面 URL 改写到 `http://192.168.31.144:PORT/?u=`）；
-  ②电视/路由器上装代理；③继续扩内置封面池（`public/ipcovers`，已有 4MB）。
-- `imgCache.ts` 的原生取图是「直连失败一次才切」，图片卡在 pending 时既不出图也不报错，所以不会自愈；
-  电视版建议改成「2.5 秒不出图就走原生通道」。
+包名 `cn.sunmanxu.moviesmx.phone`，应用名「MovieSMX 手机版」。
 
-**待确认**
+> `scripts\install-debug.ps1 -SkipBuild` 只装现成 APK，**不会**重跑 `vite build` / `cap sync`：
+> 改了前端又想看到效果，别带这个参数，否则装上去的还是旧界面。
 
-- `version.ts` / 发版：GitHub 仓库要建独立 `MovieSMX-TV`，`src/native/update.ts` 里的 REPO 常量要改。
+## WebView 远程调试
 
-## 发版口径
+```powershell
+$appPid = (adb shell "pidof cn.sunmanxu.moviesmx.phone").Trim()
+adb forward tcp:9333 localabstract:webview_devtools_remote_$appPid
+(Invoke-WebRequest "http://127.0.0.1:9333/json").Content   # 取 webSocketDebuggerUrl
+```
 
-- 三处版本号一致，`versionCode` 每次 +1。
-- 独立仓库 `MovieSMX-TV`，Release 标题写版本 + 一句话变化，正文写本版改动，附 APK。
-- App 启动自动查新版本（`src/native/update.ts`），改 REPO 常量即可复用。
+端口用 **9333**（9222 被桌面版 Electron 占着）。每次重启应用 forward 都会失效，必须重做。
 
-## 封面中转（电视版特有，已实机跑通）
+## 系统栏与横竖屏
 
-电视盒子上直连采集站图床会卡死，PC 能取到，所以在 PC 上跑一个中转：
+约定：**系统状态栏 / 任务栏透明沉浸覆盖在内容上，背景一路铺到屏幕最边上，只在可交互容器内部留白**
+（参照 MusicSMX 安卓版，以后所有安卓项目都按这套来）。这样不会出现一条纯色的白条 / 灰条。
 
-- 服务：	ools\imgproxy\proxy.py（Python 3.12，监听 **0.0.0.0:9323**，磁盘缓存 	ools\imgproxy\cache\，7 天）
-  接口 GET /?u=<urlencode 原图>、GET /health
-- 回源：先直连、失败再走本机 Clash（SMX_IMG_PROXY，默认 http://127.0.0.1:7890）。
-  实测 Python 直连会被图床 WAF 重置，必须走代理那一跳。
-- 开机自启：%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\MovieSMX-封面中转.vbs
-- 防火墙：已放行 TCP 9323（规则名「MovieSMX 封面中转（局域网 9323）」）
-- 客户端：src/native/imgProxy.ts —— 没配置时按弹幕地址推断同一台 PC（:9322 → :9323），
-  地址是 127.0.0.1 时不当中转（那是电视自己）；localStorage['smx.img.proxy'] 设成空串＝关掉。imgUrl() 在安卓端返回中转地址，Poster 的下一级仍是直连原图，自动回落。
+具体做法（`MainActivity.java`）：
 
-## WebView 83 兼容垫片（踩过才知道）
+1. **真 edge-to-edge**：`setDecorFitsSystemWindows(false)`，状态栏和导航栏都设 `TRANSPARENT`，
+   并关掉系统的对比度遮罩（`setNavigationBarContrastEnforced(false)`、`setNavigationBarDividerColor(TRANSPARENT)`）——
+   那条灰带就是这层系统遮罩垫出来的；DecorView 和 WebView 背景也设透明，露出网页自己的底色。
+2. **让位交给网页**：DecorView 的 padding 清零（原生加 padding 就是色条的来源），
+   只把真实 insets 换算成 CSS 变量 `--inset-top / -bottom / -left / -right` 推给渲染层。
+3. **CSS 只在容器内部留白**：`.app` 不加 padding（背景铺满），insets 加在
+   `.topbar`（高度 + padding-top）、`.sidebar`（上下 padding）、`.app-content`（padding-bottom）上。
+4. **播放页收起系统栏**：`Player` 页挂载时调 `Shell.setImmersive(true)`，
+   原生 `hide(systemBars())` + `BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE`，离开时 `show()` 恢复。
+   收起后 insets 归零，播放页自然全屏；顶栏保留 `max(--inset-top, 18px)` 避开竖屏摄像头挖孔。
 
-- **spect-ratio 是 Chrome 88+**，老 WebView 不支持 → 海报容器高度塌成 0，全屏「有片名没图」。
-  已加 @supports not (aspect-ratio: 2/3) 垫片（pp.css 末尾），用 padding-top: 150% 撑 2:3、56.25% 撑 16:9。
-- **Element.replaceChildren 是 Chrome 86+**，Artplayer 用它重建控制条，缺了播放页直接报
-  .replaceChildren is not a function 白屏。已加 src/renderer/src/polyfills.ts（replaceChildren /
-  replaceAll / at / Object.hasOwn / structuredClone），在 main.tsx 第一行加载。
-- **WebView 的 CSS 视口是 960×540（dpr 2）**，不是 1920×1080。做 10-foot 布局按 960×540 dp 设计，
-  设备像素坐标 = CSS 坐标 ×2（db input tap 用的是设备像素，别按 CSS 坐标点）。
+> 手机版补的一个坑：`systemBars()` 收起后会归零，但 `displayCutout()` 不会——
+> 挖孔那条约 43px 的停靠区会一直算进 `--inset-top`，表现就是播放页顶部永远有一条黑边、画面顶不到最上沿。
+> `MainActivity` 现在记一个 `immersive` 状态，沉浸时四个 inset 一律按 0 推。
 
-## 实机验证过的链路（2026-12-13）
+方向**跟随系统不干预**（`android:screenOrientation="fullUser"`），竖屏为主：导航是左上角抽屉，
+海报墙 3 列，详情页海报居中、文字在下，播放页控制条按 369px 宽重排。
 
-- 安装、冷启动、首页 140 部出数据、封面出图（走中转）
-- 详情页、选线路、金鹰资源 线路播放成功（1920 宽、可暂停续播）
-- 弹幕服务可达（PC 的 danmu-api 正常应答，冷门片会回「弹幕库里没有这部」）
-- 电视桌面 banner 卡片显示正常
+## 版本检查与发版
 
-## 遗留
+顶栏右边那个下载图标，**每次启动自动查**（`src/native/update.ts`）：
 
-- 部分片源线路在电视上连不上（15.zuidazym3u8.c... 这类 CDN 与图床同病），播放页的「换线路」可用；
-  若要彻底解决，得让电视的流量整体走 PC（Wi-Fi 代理）或盒子上装代理客户端。
-- 播放页出现过「视频已在播 + 仍挂着加载失败提示」的重叠，切线路后状态没清干净，下一轮修。
+- 有更新 → 绿色「有更新版本」样式的图标，点开更新弹窗
+- 已最新 → 绿色勾（弹窗里写「已经是最新版本」）
+- 查不到（断网）→ 灰色，点一下重试
 
-## 2026-12-13 第二轮：精简 + 遥控器焦点 + 性能
+数据源是公开仓库的 GitHub API（不用 token、不限速到 60 次/小时）：
+优先取最新 Release 的 tag，没有 Release 就退回最新 tag，跟本地 `APP_VERSION` 做语义版本比较。
+Release 里的 APK 资产（`browser_download_url` + `size`）一并取回来，给下面的 App 内下载用。
 
-用户这一轮的要求：去掉豆瓣这类冗余功能、把方向键的焦点框做顺眼、首页卡片加载和切换不能卡，
-「精简为主，只要看剧 + 弹幕」。
+发版步骤（三处版本号必须一致）：
 
-### 精简（总闸 src/renderer/src/lib/slim.ts）
-- SLIM 开关：豆瓣评分/短评、豆瓣页、电视直播、漫威 DC 片池全关。
-- 侧栏只剩 首页 / 继续观看 / 收藏 / 设置；分类页删掉漫威、DC、评分排序。
-- 详情页不再请求豆瓣，不显示评分条、短评按钮、短评区。
-- 弹幕保留：danmu-api 仍在 PC 上跑（9321），电视走 9322。
+1. 改 `src/native/version.ts` 的 `APP_VERSION`、`package.json`、`android/app/build.gradle`（`versionName` 和 `versionCode`，后者每次 +1）
+2. `npx vite build && npx cap sync android`，再 `cd android && gradlew.bat assembleRelease`
+3. 生成增量补丁（可选，推荐）：
+   `python scripts/make-delta.py dist\MovieSMX-Android-v旧版本.apk dist\MovieSMX-Android-v新版本.apk dist\MovieSMX-Android-v旧版本-to-v新版本.patch`
+   （需要 `python -m pip install bsdiff4`）
+4. `git tag vX.Y.Z` 并推送
+5. GitHub 建 Release，正文写本版改动，附件传 APK（`MovieSMX-Android-vX.Y.Z.apk`）；
+   同版本如有上一版补丁，一起传 `MovieSMX-Android-v旧-to-v新.patch`
+6. 装老版本的手机下次打开就会显示橙色「有更新版本」
 
-### 遥控器焦点（src/renderer/src/lib/tvnav.ts + MainActivity.dispatchKeyEvent）
-WebView 里方向键根本不移动焦点，所以整层自己实现：
-- 收集可点元素，按「主轴距离 + 2×副轴偏移」算下一站，斜后方不算；卡片内部的按钮算整卡。
-- 焦点环：细白线 + 冷色光晕 + 卡片 scale 1.03，只有按键时画（手指点屏不画）。
-- 落点优先级：播放键 → 卡片 → 选集 → 换源 → 侧栏 → 分类 chip；数据异步回来后会补落焦点。
-- 版面变化（骨架换真卡、分页追加）导致焦点节点消失时自动重落；弹层出现时焦点自动进弹层
-  （换源面板 .sl-card、选集抽屉、弹幕面板）。
-- 播放页按键映射：OK 暂停/继续、左右 ±10 秒（长按连续）、上下交给页面。
-- 返回键：先 history.back()，退无可退才真的退出 App。
-- 软键盘弹出时（insets.ime>0）不抢按键，搜索框能正常打字。
+### 发布签名
 
-### 性能
-- 首页/分类一次只挂 24 张卡，滚到底再加 24（弱 SoC 上一次算 140 张要几百毫秒）。
-- 第一页缓存落 localStorage（12 小时），冷启动直接出图，实测 4 秒内满屏封面（之前 15-20 秒）。
-- 全局关掉 backdrop-filter（WebView 83 + 无独显，模糊是滚动卡顿主因），顶栏改不透明深色。
-- 悬停位移、过渡时长统一收敛到 120ms。
-- 修 2:3 海报在详情页顶穿屏幕：老 WebView 的 padding-top:150% 按容器宽度算，
-  在整行 flex 里变成 1000+px，详情海报改成固定 190×285。
+release 包用 `apksigner` 之外的普通签名配置，凭据在 `android/keystore.properties`（**已 gitignore，不进仓库**）：
 
-### 本机服务
-- `E:\Program Files\本地服务\MovieSMX电视端服务.vbs`（已进启动目录）：开机检查 9321 弹幕 / 9323 封面中转，
-  缺哪个补哪个。
-- 随TVBox守护.ps1 改过：TVBox 退出后不再回收弹幕服务（否则电视看着电影弹幕会断）。
+```
+storeFile=E:\\Projects\\_keys\\moviesmx-phone.jks
+storePassword=***
+keyAlias=moviesmx
+keyPassword=***
+```
 
-### 仍未解决
-- 部分片源 CDN 在电视上连不通（首条线路常失败），靠播放页「换片源」扛，或让电视整体走 PC 代理。
+- keystore 本体在 `E:\Projects\_keys\moviesmx-phone.jks`，**要备份**：换了它以后所有机器都得先卸载才能装新版。
+- `build.gradle` 读不到 `keystore.properties` 时会退化成未签名 release 包（能编出来但装不上），不会静默用 debug key。
+- 校验：`apksigner verify --print-certs app-release.apk`，证书应为 `CN=SunManxu, OU=MovieSMX, O=SMX`。
+- 装的时候如果报 `INSTALL_FAILED_USER_RESTRICTED`，是 HyperOS 的「USB 安装」没开；
+  也可以 `adb shell settings put global adb_install_need_confirm 0` 之后再装。
 
-## 2026-12-13 第三轮：焦点被抢 + 去角标 + NAS 方案
+## App 内更新（不跳站外）
 
-- **焦点回退修复**：列表刷新（磁盘缓存 → 真数据）会把卡片节点重建，旧焦点节点失效后代码直接
-  重落第一张，表现就是「选到第二张自己跳回第一张」。现在给焦点记身份（标签+链接+文案），
-  节点没了先按身份找回来，找不回才落第一个；页面稳定期的自动落焦点也只在用户还没动遥控器时执行。
-- 列表刷新不再按服务器顺序整表替换：保留原有顺序、新增补后面，版面不跳人。
-- 只有真的点一下才退出遥控器模式，鼠标只移动不再让焦点框消失。
-- 侧栏左下角「自研版 · 只做搜片 / 播片 / 续播」删掉。
-- 弹幕地址支持多台：PC（192.168.31.144:9322）与 NAS（192.168.31.92:9322）同时探活，
-  1.8 秒内谁先应答用谁，结果落 localStorage；封面中转跟着弹幕 host 走 9323。
+点「立即更新」就在 App 里下，下完直接拉系统安装器，全程不用开浏览器。三块东西拼起来：
 
-## NAS 部署（PC 关机也能用）
+**1. 多线路下载（`src/native/appUpdate.ts` + `UpdatePlugin.java`）**
 
-`docs/nas/` 里备好了整套：`docker-compose.yml`（danmu 9322 + imgproxy 9323）、
-`danmu-api.zip`（弹幕服务源码 21MB，含 node_modules）、`imgproxy/proxy.py`、`README.md`（fnOS 操作步骤）。
+国内直连 GitHub release 资产经常只有几十 KB/s，所以准备五条线，顺序就是优先级：
 
-电视盒子自己不跑这两个服务：机身是 armeabi-v7a（32 位），danmu-api 依赖的 libnode 只有 arm64；
-WebView 83 也扛不住常驻 Node。NAS（J5005，x86_64，有 Docker）正合适。
+| 顺序 | 线路 | 拼法 |
+| --- | --- | --- |
+| 1 | GitHub 直连 | 原始 `browser_download_url` |
+| 2 | gh-proxy | `https://gh-proxy.com/<原地址>` |
+| 3 | ghfast | `https://ghfast.top/<原地址>` |
+| 4 | ghproxy.net | `https://ghproxy.net/<原地址>` |
+| 5 | moeyy | `https://github.moeyy.xyz/<原地址>` |
 
-## 2026-12-13 第四轮：焦点环裁切 / 往上翻窜到分类标签 / 返回定位
+规则：
 
-- **焦点环被裁**：分类那一排是 `overflow-x:auto` 的滚动容器，往外撒的光一律被切；卡片贴边时
-  1.03 的放大 + 22px 光晕也会撞上 `.app-content` 的 `overflow-x:hidden`。改法：chip / 分段按钮 /
-  选集 / 换源 改**内描边**（光在按钮里面，怎么滚都裁不到）；网格里加 8/10px 内衬、页面外衬同步
-  减到 16（卡片位置没变），卡片焦点环收到 3px 白 + 4px 冷光，正好落在 20px 行距的间隙里。
-- **往上翻窜到分类标签**：分类栏是 sticky 的，物理上就悬在卡片正上方，几何距离常常比上一排海报
-  还近。改法：上下移动先按层级筛——海报（2）> 分类 chip / 侧栏 / 按钮（1）> 顶栏搜索框和版本号（0），
-  同层之内再比「主轴距离 + 2×副轴偏移」；左右不动这套，按左照样能到侧栏。
-- **滚动不再跟 sticky 栏打架**：自己算差值，上边留 82px 避开吸顶分类栏；`.app-content` 的
-  `scroll-behavior` 改回 auto（平滑滚动在弱 SoC 上让「按一下→框动」隔半秒，也会和换页回顶打架）。
-- **换页回顶**：直接写 `scrollTop = 0`，不再用会被 smooth 动画带偏的 `scrollTo`。
-- **进详情页焦点自动落到「立即播放」**：之前卡片还没渲染，第一落点停在侧栏「首页」，得先按一下右键。
-  现在换页后 4 秒窗口内允许按身份接回上一页的元素（force 只对「停在侧栏」生效，用户自己按到
-  chip 上不会被定时器拽走）。
-- **返回列表回到原来那张片**：按身份找回时不再过 `visible()` 过滤——列表已滚回顶部，原来那张卡在
-  屏幕外会被筛掉，于是只能落回第一张。改成全量找、找到再滚进视野。
-- **继续观看封面空白**：外壳 `.continue-poster` 和里面那层 `.poster` 都吃到了「没有 aspect-ratio」的
-  垫片（各自 height:0 + padding-top:150%），里面的图被顶到卡片下方裁掉了。外壳留 padding 撑高，
-  里层改绝对定位铺满。
+- 同一条线路 8 秒后平均还不到 200KB/s，且后面还有线 → 掐掉换下一条
+- **换线不清零**：已经下的字节留着，下一条带 `Range: bytes=N-` 续传；镜像回 200（不支持续传）才从头下
+- 首字节必须是 `PK`，镜像回网页 / 错误页会被判「不是安装包」直接跳过
+- 五条都嫌慢 → 挑「下得最多」的那条死磕三次，最后一次不再按速度换线
+- 每条线路失败自动重试一次（镜像偶发断流），再不行才换线
+- 下完比对 Release 里的 `size`，不一致就删掉换线重下，避免装个半截包
+- 点「换线路」= 从下一条开始重来，仍然续传
 
-## 2026-12-13 第五轮：更新弹窗层级 / 分类挪左侧竖栏 / 焦点环只贴海报 / 删漫威DC / 再压启动量
+**1.5 增量更新（APK 差分升级）**
 
-- **更新弹窗「盖在上面又选不了」**：`.upd-mask` 原来是 z-index:80，toast(200)、右键菜单(300)、
-  确认框(260) 都比它高；更要命的是 `tvnav` 的弹层名单 `PANEL_SEL` 里没有 `.upd-mask`，
-  方向键根本进不去，框还在背后卡片上跑。改法：mask 提到 340、panel 341；
-  `PANEL_SEL` 补 `.upd-mask`；弹窗挂载/换阶段时主动调 `focusIntoPanel()`，
-  优先落在 `.btn-primary`（「下载并安装」）；焦点在弹层里时 `moveFocus` 的候选只在弹层内取，
-  方向键再也不会把框带到背后。tick 700ms → 400ms，弹层出现更快接住焦点。
-- **分类按钮搬到左侧竖栏**：分类页从「顶部 sticky 横条 + 网格」换成「左侧 `aside.cat-rail`
-  （104px，粘顶）+ 右侧网格」。竖排 5 个分类、排序三档也竖排、部数在下面。
-  这样上下键永远只在海报之间走；同排 chip 的纵向位移约等于 0，天然不会进 up 候选。
-  第一排再往上才走到顶栏（搜索 / 更新按钮），交互仍然完整。
-- **焦点环压字**：环从整张 `.vod-card` 移到 `.poster` / `.continue-poster` 上，
-  3px 白 + 6px 冷光 + 14px 光晕，下沿落在海报与片名之间那 10px 缝里；卡片仍保留 1.02 微放大。
-  顺手把通用 `.tv-focus` 的环在卡片上关掉（`box-shadow:none`），不然两圈环重叠。
-- **删掉漫威 / DC**：`CHIPS` 里那两项和 `SLIM.ipPools` 过滤一起删除，`ipOn` 状态、`isIp` 分支、
-  `.ip-panes` 占位全部清掉。分类只剩 电影 / 剧集 / 综艺 / 动漫 / 纪录片。
-- **再精简 / 不卡**：
-  - 播放页 `React.lazy` 单独切 chunk：主包 1057KB → **286KB**，artplayer + hls.js 的 771KB
-    等到点开片子再加载（32 位 WebView 启动少解析 600KB，首屏明显快）。
-  - 删掉 `Douban` / `Live` 的静态 import 与路由（SLIM 关着也照样进主包，纯浪费）。
-  - `PAGE_STEP` 24 → 16，一屏少挂 8 个 `<img>`。
-  - 开机预热分类 5 个 → 2 个（movie / tv），间隔 1400/2300ms → 2400/3600ms，且页面不可见时跳过。
-  - 网格卡片宽度改 `width:100%`（原来固定 152px，在 4 列 143 的轨道里会横向溢出被裁）。
+- Release 里存在 `MovieSMX-Android-v当前版本-to-v最新版本.patch`，且补丁小于完整包 55% 时，
+  更新弹窗显示「增量更新 X MB（完整包 Y MB）」，点「立即更新（增量）」只下补丁
+- 补丁由 `scripts/make-delta.py` 生成（`bsdiff4` 做差分，转成 Android 标准库可直接解的 zlib 流，
+  格式 `SMXDIF01`）；合成后必须通过包名、签名、更高 versionCode 和完整包大小校验
+- 原生 `UpdateService` 在当前进程用 `applicationInfo.sourceDir`（已安装 APK）合成新包，
+  输出仍落到 `cache/updates/MovieSMX-Android-vX.Y.Z.apk`，后续装包流程不变
+- 差分包下载失败、合成失败、校验失败，或当前版本没有对应补丁时，自动回退到五线路完整包下载，
+  界面提示「已自动改用完整包」
+- 上次版本已安装后，`restoreDownloaded()` 会清掉旧的「已下载」记录，不再每次启动弹安装条
 
-## 2026-12-13 第六轮：收窄两栏 / 上下键同层优先
+**2. 进度条（`components/UpdateBar.tsx`）**
 
-- **去掉左上角 logo 和软件名**：`sidebar-brand`（logo 按钮 + MovieSMX + 站点数）整块删掉，
-  `Sidebar` 里对应的 import、REPO 常量、`subs` 统计一起清掉。左侧栏只剩四个导航项。
-- **两栏收窄**：侧栏 176 → **104**，分类竖栏 104 → **86**（chip 高 34、字号 13，排序按钮竖排 24 高）。
-  网格列宽下限 132 → 148，4 列从每张 143 宽涨到 **167 宽**（海报 250 高），中间那块基本都还给海报了。
-- **上下键改为「同层优先」**：以前从「电影」按下，按几何最近的是右边第一排海报，于是一按就窜进网格。
-  现在先按当前焦点所在的层级取候选（chip 层先走 chip、海报层先走海报），这一层走空了才让给下一层：
-  电影 → 剧集 → 综艺 → 动漫 → 纪录片 → 默认排序，一列走完；纪录片再往下进排序，往下不出东西。
-- **第一排往上只认顶栏**：分类栏收窄后离第一排海报更近，松一点就又会"往上按窜到分类"。
-  现在顶部只允许走到搜索框 / 更新按钮，切分类统一走左键进竖栏，两条路径分开。
-- **顶栏往下回网格**：焦点在搜索框/更新按钮时按下，直接回第一排海报，不先落进分类竖栏。
-- 实测路径（CDP 逐键核对）：海报上→顶栏搜索→下→第一排海报；右→下一列；左→竖栏最近的那个 chip；
-  竖栏内上下逐项切换；chip 右→第一排海报。
+- App 内：底部浮条，钉在系统手势条上方，跨页面常驻；**播放页不显示**（全屏别挡控制条）
+- 横屏收到右下角一条 340px 宽，避开挖孔
+- 关掉更新弹窗下载照走，浮条还在；下完变「安装」按钮
+- 下完的记录写进 localStorage（`mx.update.lastApk`），App 被杀掉重开、缓存里的包还在，浮条自己挂回来；
+  点「稍后」才清掉这条记录
+- 系统通知栏：进度 + 百分比 + 当前线路，下完那条通知点一下就进安装界面
+- Android 13+ 第一次下载会弹通知权限，拒绝只影响通知栏，App 内浮条照常
 
-## 2026-12-13 第七轮：独立运行（不依赖 PC / NAS）
+**3. 装包**
 
-- **封面不再默认走 PC 中转**。以前 `imgProxy` 会从弹幕地址反推家里 PC 的 `:9323`，
-  PC 一关，每张封面都先往一个连不通的地址撞一轮（原生 12 秒超时 + 两次重试），整屏卡着不出图。
-  现在默认空＝直连；设置页「封面」段可以手填中转地址（家里 PC 跑 `tools/imgproxy/proxy.py` 时用）。
-- **图床按 host 判死**（`imgCache.noteImgFail` / `hostBlocked`）。实测 `ok.zuidapic.com` 在电视这条宽带上
-  被按域名掐断（https / http / IP+Host 都是 RST，WebView 和 OkHttp 一样），本机做中转、换 UA、重试都救不回来。
-  同一主机短时间内连挂两次 → 拉黑 6 小时（`localStorage.smx.img.blocked`），命中就**直接画本地海报**，
-  一张图都不再等超时。设置里「重试取封面」可清空黑名单（换网络时用）。
-- **取图链路提速**：原生超时 12s → 6s，重试 2 次 → 1 次；`altPics` 补图并发压到 3，避免整屏同时打几个站。
-- **本地海报**：占位从「灰底一个字」升级成按片名取色相的渐变块 + 大字首字 + 内描边（`.poster-ph`，`--ph-h`），
-  同一部片颜色固定，整屏都是占位也不死灰。取得到的站（`image.jinyingimg.com`）照旧显示真封面。
-- **顶栏去掉「检查更新」**：它查的是平板版仓库，永远显示"有更新版本"、点了也装不上，还每次开机发一个 GitHub 请求。
-  电视版只留版本号。
-- **弹幕文案与实际行为对齐**：设置里如实写「填一个地址就有弹幕；不填不影响看片」。
-- 实测：冷启动 14 秒内 140 部出齐；剧集分类 16 张全是本地海报（该分类封面全在被封图床）；
-  详情页真封面正常（金鹰图床可达）；播放失败自动换源成功（`v15.zuidazym3u8` 连不通 → 自动切到可用源）。
+- `UpdatePlugin.download()` 落到 `cache/updates/MovieSMX-Android-vX.Y.Z.apk`
+- `install()` 用 `FileProvider`（`${applicationId}.fileprovider`，`file_paths.xml` 已含 `cache-path`）发 `ACTION_VIEW`
+- 第一次装要系统「安装未知应用」开关：`install()` 返回 `needPermission`，弹窗/浮条给「去允许安装」按钮，跳到本应用的开关页
+- 清单里要 `REQUEST_INSTALL_PACKAGES`（装包）和 `POST_NOTIFICATIONS`（通知栏进度），少一个对应功能就哑
+
+排查：`adb logcat -s MovieSMX-Upd`。
+
+## 片源可达性
+
+采集站背后的播放 CDN 会按出口 IP / 区域限制，同一个站不同片子可能挂在不同域名上。
+所以播放前会实测一次播放列表（`src/native/mediaCheck.ts`），
+播放不了就并发挑一个能播的源（`src/native/pickSource.ts`），而不是让用户对着黑屏等。
+
+`src/native/siteRank.ts` 记录了一轮实测结论，只用来排先后顺序，不做过滤。
+
+## 漫威 / DC 分类（片池与封面）
+
+漫威、DC 这两个分类不是固定作品表，而是按作品名去各采集站扫片子（`src/native/ipfeed.ts`，
+移植自桌面版同名文件，逻辑保持一致：12 小时缓存、每次扫 4 站、每站取前 6 条、
+按站权重排先后、站点拉黑、去重后按系列名归类）。所以新增片子不用改代码，扫到就出现。
+
+封面走「内置封面池」：`src/renderer/public/ipcovers/` 里放着缓存过的海报，
+`manifest.json` 记 `sha1(原图 URL) → 扩展名`。运行时算出 pa 图 URL 的 sha1 去查表，
+命中就直接用本地文件，不走网络、也不受图站挂掉影响。没命中的才回落到线上图，
+线上也没图时由 `lib/picFix.ts` 去别站捞一张，最后都没有才显示首字占位。
+
+要补封面：把图按 `sha1(URL)` 命名丢进 `public/ipcovers/`，重跑一次 manifest 生成即可。
+
+## 播放器控制条与桌面版对齐
+
+控制条右下角只有两个弹幕按钮，跟桌面版同一套画法：都是「弹」字，靠右下角一枚小圆徽章区分身份。
+
+- 开关（蓝渐变圆 `#5FA0FF→#3B82F6` + 白色对勾）：开启才挂徽章；关掉时**整个徽章不渲染**，只把按钮整体压到 42% 不透明度，仍然点得动，不出现灰勾或斜杠。
+- 设置（`#3A4150` 圆底 + `#EEF3FB` 实心齿轮）：徽章 13.5px，压在字右下角 `right -4 / bottom -3`，外面一圈 1.5px `rgba(12,13,16,0.85)` 描边不能省，否则深色画面上会糊成一坨。齿轮按下转 90°，320ms。
+- 桌面版原来第三个「搜弹幕」按钮不单独占位，功能并进设置面板「播放」标签底部的「片名对不上？手动搜一次弹幕」，点开是独立小面板，改片名重搜一次。
+- 两个弹幕按钮左边还有一行小字：`本集共有 1284 条弹幕（来源为 B站）`。字号 11.5px、不透明度 0.66，没有底色边框；点它等于打开弹幕设置。取不到时显示具体原因（弹幕库里没这部 / 连不上弹幕服务），弹幕开关关掉时降到 0.36 提示"现在没在飘"。
+
+收起动效：顶部标题栏向上滑出画面、底部控制条向下滑出画面，位移和淡出同一条曲线（240ms，只有 `translateY`，不带任何缩放）。Artplayer 原生是「控件自己下移 49.5px + 整层淡出」两段各走各的计时，收的瞬间会看着抽一下，所以平板这边把两段接管成一条，靠 `body.mx-idle` 统一控制。
+
+控制条里手机只有 369px 宽，按钮顺序是：上一集 / 暂停 / 下一集 / 时间 / 弹幕统计 / 弹✓ / 弹设 / 设置 / 选集。
+音量条和「选集」的文字标签在手机上隐藏（选集只留图标）；弹幕统计那行字绝对定位到进度条上方右侧，
+不再挤进按钮行。选集抽屉和弹幕设置面板互斥——开一个自动收另一个，否则两块浮层在手机上会互相盖住。
+
+### 手机上删掉的按钮和布局
+
+- **小窗**：Electron 的窗口缩小置顶，安卓没有对应动作，连挂载一起删了。
+- **全屏**：WebView 的 `requestFullscreen` 不生效，播放页本来就铺满整屏；`fullscreen: false` 关掉之后，Artplayer 双击画面也不会再切全屏（它原本双击就是切全屏，一进全屏控制条图标会按 `--art-control-icon-scale: 1.3` 整体变大，看着像「按钮缩放」，这是之前那个现象的根因）。
+- 左右两组按钮默认带 `-10px` 负 margin 让 hover 底色贴边，会把第一个/最后一个按钮顶出屏幕，这里归零，控制条左右各留 10~12px。
+- 进度条轨道 4px、端点半圆；`.art-progress` 原来的 `overflow: hidden` 会把播放位置的指示点裁成一条，改成 `overflow: visible`。
+- 按压缩放全部去掉（含 Artplayer 图标自带的 `scale(.8)`）：手机上点一下按钮整排缩一下，观感很差。
+
+### 手机布局怎么落的（`styles/phone.css`）
+
+| 位置 | 手机做法 |
+| --- | --- |
+| 顶栏 | 高 52px + `--inset-top`；左侧汉堡按钮开抽屉，搜索框吃剩余宽度，更新检查收成 34px 图标态 |
+| 导航 | 整页抽屉：宽 `min(86vw, 340px)`，遮罩点击关闭、右上角 ×、选中后自动收起；**按住往左滑跟手收起**（`lib/swipe.ts`），完整文字，不退化成图标条 |
+| 海报墙 | `repeat(3, minmax(0,1fr))`，手机竖屏只放得下 3 列；卡片按下缩到 0.975 给反馈 |
+| 分类 / 排序 | 胶囊换行，不再横向滚动藏内容 |
+| 详情页 | 全屏背板 + 叠层海报（见下节），顶栏在详情页直接不渲染 |
+| 直播页 | 分组胶囊换行，频道 2 列 |
+| 设置页 | 订阅条目换行，按钮落到第二行右对齐；键盘快捷键那行（`.kv-keys`）隐藏 |
+| 分页容器 | `.page` padding `14 / 12 / 34`，底部给手势条留位 |
+
+### 详情页（参照豆瓣 / 爱奇艺手机版）
+
+- **顶部不留顶栏**：`App.tsx` 里 `/detail` 不渲染 `TopBar`，背板从状态栏底下开始铺满整屏，
+  返回键是**固定在**左上角的 34px 半透明圆形按钮（`position: fixed`，`--inset-top + 8px`），
+  页面往下滚它不跟着跑；顶上再压一层 `.app-detail::after` 的固定渐变（高度 `--inset-top + 26px`），
+  否则滚起来片名会钻到状态栏图标底下，糊成一团。
+- **背板 + 叠层海报**：`.detail-bg` 铺满宽度、高 360px，`.detail-page::before` 用渐变收进页面底色
+  （不然正文压在花画面上看不清）；海报 96×144 压在背板下沿，标题/副信息/评分贴在海报右边。
+- **一行副信息**：`年份 · 地区 · 类型 · 片长`，放不下就两行截断；更新状态（TC / 第22集）做成小胶囊跟在后面。
+- **评分**：豆瓣 / 烂番茄做成小胶囊横排（分数 + 星级 + 来源），没有豆瓣时才退到「站点评分」。
+- **演职员**：默认两行截断，超过 6 人给「全部演职员」展开；站点给的逗号名直接换成 ` / `，不再糊成一坨。
+- **简介**：折叠 4 行 + 「展开全部」，行高 1.68。
+- **底部常驻操作条**：`立即播放 / 继续播放 · 第N集` 整行主按钮 + 收藏 / 短评两个图标按钮，
+  半透明毛玻璃 + 上边框，页面底部留 `96px + --inset-bottom` 不被盖住。
+
+### 播放页浮层
+
+选集、换片源、弹幕设置都从「右侧面板 / 浮空卡片」改成**底部抽屉**（圆角 16px、带顶部小把手、
+`max-height 62vh / 72vh`）：手机上看得到后面在放什么，也不会把画面中间挡死。
+下滑关闭只认顶部那条把手（`.sheet-grab`），内容区的滚动、滑杆不受影响。
+
+### 关于「左边缘右滑开抽屉」
+
+试过，做不了：安卓全面屏手势把屏幕左右边缘都归系统（左侧边缘 = 返回），
+WebView 在边缘那十几像素收不到 `touchstart`，实机一划就是直接退出应用。
+所以抽屉只保留**往左滑收起**，打开靠左上角汉堡按钮 / 系统返回键。
+
+### 返回键（Android 15+ 的坑，已解决）
+
+手机上按返回键必须是「先关抽屉 → 再关浮层 → 再退一层页面 → 最后才退出应用」。
+走了不少弯路，结论写在这儿，别再踩：
+
+- `@capacitor/app` 的 `backButton` 事件在这套 Android 17 / targetSdk 36 上**根本不触发**，
+  logcat 里连 `backButton` 都不会出现，只有 `No listeners found for event pause/appStateChange`。
+- 在 `MainActivity` 里 `@Override onBackPressed()` 也**收不到**；用
+  `getOnBackInvokedDispatcher().registerOnBackInvokedCallback(...)` 注册同样收不到。
+- 真正接住返回键的是 **androidx 的 `OnBackPressedDispatcher`**（Capacitor 8 / AppCompat 已经把返回键
+  接管到这儿，最后注册的回调优先）：
+
+  ```java
+  getOnBackPressedDispatcher().addCallback(this,
+      new androidx.activity.OnBackPressedCallback(true) {
+          @Override public void handleOnBackPressed() { handleBack(); }
+      });
+  ```
+
+- `handleBack()` 只做一件事：把决定权交给网页——
+  `evaluateJavascript("(window.__mxBack && window.__mxBack()) || '0'")`，
+  网页返回 `"1"` 表示它处理掉了（关抽屉 / 关底部抽屉 / 退一层路由），返回 `"0"` 才 `finish()`。
+- 网页侧 `App.tsx` 里挂 `window.__mxBack`：先 `dispatchEvent(new CustomEvent('mx:back', { cancelable: true }))`
+  让当前页（播放页）有机会 `preventDefault()` 关掉自己的浮层，再依次看抽屉开没开、`history.state.idx > 0`。
+- 顺手把 `AndroidManifest.xml` 里试过的 `android:enableOnBackInvokedCallback="false"` 删了，不用它。
+- 从外部深链直接进 `#/play/...` / `#/detail/...` 时 history 里没有上一页，这种情况退到首页，
+  而不是把应用关掉。
+
+### 横屏（`@media (orientation: landscape) and (max-height: 560px)`）
+
+手机横屏约 821×369 CSS，竖屏那套「三列大卡 + 52px 顶栏 + 全宽底部抽屉」在这么矮的高度里会挤成一团，
+所以横屏单独收一遍（只有详情页改成了真两栏，其余只改尺寸）：
+
+| 位置 | 竖屏 | 横屏 |
+| --- | --- | --- |
+| 顶栏 | 52px | 42px，搜索框 30px |
+| 海报墙 | 固定 3 列 | `auto-fill minmax(96px, 1fr)`，821px 里约 7–8 列 |
+| 分类 / 排序 | 两行、胶囊 32px | 一行、胶囊 28px、隐藏「排序」二字 |
+| 侧栏（抽屉） | 340 宽、行高 46、底部脚注 | 300 宽、行高 38、脚注让位（369 高塞不下） |
+| 详情页 | 竖排、背板 360px 高 | 两栏：左海报 116（跨两行）+ 右标题/演职员/简介/选集；背板铺满高 0.5 + 横向渐变，底部条压到 76px 内 |
+| 选集抽屉 | 全宽底抽屉 | 居中 520 宽卡片 |
+| 弹幕设置 | 全宽底抽屉 | 右侧 322px 浮层、上下各留 8px、五条滑杆一屏看完 |
+| 控制条 | 46px、选集只留图标 | 40px、图标 20px、选集把文字放回来、左右各 16px |
+| 加载 / 报错卡片 | `min(430px, 88vw)` | 430px / 70vw，不再顶满屏宽 |
+
+横屏的弹幕位置单独说一句：弹幕层原来是写死的 `top: 56px`，在 369px 高的横屏里等于往下压了 15%，
+所以看起来「贴在下半屏」。现在改成百分比 + 可调（见下）。
+
+### 横屏的挖孔避让（`--cut-*`）
+
+小米 15 的挖孔在**自然方向顶部中间**，竖屏时只是顶上一条 43px；横屏之后它变成屏幕**左（或右）侧
+一条 43px 的竖条**，哪一侧取决于往哪边转：
+
+| 屏幕旋转 | `screen.orientation.angle` | 挖孔位置 | `--cut-left` / `--cut-right` |
+| --- | --- | --- | --- |
+| `user_rotation=1` | 90 | 左 | 43px / 0 |
+| `user_rotation=3` | 270 | 右 | 0 / 43px |
+
+系统是 edge-to-edge（WebView 铺到屏幕最边上），所以这一条会直接压住界面。原来的 `--inset-*`
+有两个问题：一是竖屏语义（top），二是播放页沉浸全屏时被清零。所以 `MainActivity` 额外把
+**displayCutout 单独**推一套 `--cut-top/right/bottom/left`，它不受沉浸影响。
+
+用到它的地方（都在横屏媒体查询里）：
+
+- `.topbar` —— 汉堡按钮 / 下载按钮的左右内边距
+- `.page` / `.cat-bar` / `.detail-page` / `.detail-bar` —— 内容区与底栏的左右留白
+- `.player-top` / `.art-controls` —— 播放页返回键与控制条两端（沉浸下也生效，这条最关键）
+- `.detail-page > .back-link` —— 详情页返回键
+- `.sidebar` —— 抽屉面板宽度与左内边距（挖孔在左时整块右移）
+- `.dmx-panel` —— 弹幕设置卡的右侧偏移
+
+竖屏时 `--cut-left/right` 恒为 0，所以这些写的都是 `calc(原值 + var(--cut-*))`，不影响竖屏。
+
+### 弹幕位置与显示区域（设置 → 弹幕设置 → 外观）
+
+- **显示区域**：10%–100%（原来最低 25%）。数值是「弹幕层高度」占画面的比例，乘 0.74 之后落成实际高度。
+- **垂直位置**：0%–40%，默认 8%，是弹幕层顶边距画面顶部的百分比。
+  竖屏 8% ≈ 原来那 56px；横屏同一个 8% 只等于 30px，所以横屏天然更靠上，还嫌低就往 0–4% 调。
+- 轨道数按弹幕层实际高度算（`Math.max(1, floor(h/laneH))`），不再硬塞 3 条——
+  显示区域调到 10% 时一屏就 1–2 条，不会出现「第 3 条整条落在层外被裁掉」。
+
+
+## 弹幕从哪来
+手机自己不跑弹幕服务（没有 Node 主进程），弹幕走家里 PC 上那套 danmu-api：
+
+1. PC 上的 MovieSMX 启动时会拉起 `resources/danmu/danmu-api/danmu_api/server.js`，监听 `127.0.0.1:9321`（只绑回环）。
+2. 为了让手机能取到，在 PC 上用 netsh 把局域网 9322 转到本机 9321：
+
+   ```bat
+   netsh interface portproxy add v4tov4 listenport=9322 listenaddress=0.0.0.0 connectport=9321 connectaddress=127.0.0.1
+   ```
+
+   同时放行入站 9322（防火墙 `MovieSMX 弹幕服务（任意网络 9322）`）。
+3. 手机侧 `src/native/danmaku.ts` 直接 `fetch http://<PC-IP>:9322/api/v2/...`，逻辑和桌面版 `src/main/danmaku.ts` 一致（自动匹配、同名条目并查、手动指定记在 localStorage）；
+4. 地址在「设置 → 弹幕服务」里改，默认 `http://192.168.31.144:9322`；路由器重新分配 IP 之后在这儿改一下就行，旁边有「测试」按钮直接试连通。
+
+> **别动 danmu-api 的监听地址**（`server-listen-util.js` 里的 `127.0.0.1`）：MovieSMX 桌面版启动时会把它还原回去，
+> 改了也白改。让它继续绑回环、由 PC 侧 portproxy 对外，平板版就是在这上面绕过弯路的。
+
+### 弹幕太少时跨站补齐
+
+danmu-api 搜一集的时候会同时给出 B站 / 爱奇艺 / 腾讯 / 360 / 人人 / aiyifan / animeko / 弹弹play 等站的同名条目。手机这边的取数规则：
+
+- **先等第一个有内容的源**，够 500 条就直接用（热门片这一步就结束了，不用陪慢站等）。
+- 不到 500 条就把其它站的**同一季同一集**都拉过来，按时间轴合并去重（0.5 秒 + 文字相同算同一条），弹幕才不至于冷清。
+- 只收「同一季」：季号不同直接排除，季号相同再比剧名主干（容一个字的译名差，比如「哥谭镇 第一季」能并进「哥谭 第一季」，「哥谭 第二季」「哥谭骑士」不会串进来）。
+- 控制条那行字会写清来源：单源是「（来源为 B站）」，合并了多站就是「（来源为 B站 + 爱奇艺 等 4 个站）」。
+- 首次请求要走上游，冷门集可能要几秒；danmu-api 有 12 小时缓存，同一集再看基本是秒开。
+
+弹幕必须和 PC 在同一个 Wi-Fi 下、PC 开着 MovieSMX 才有；PC 没开机时播放页那行字会写"连不上弹幕服务"。
+
+## 当前进度（v1.0.2）
+
+已完成：首页海报墙、分类、详情页、聚合搜索、多片源列表、播放页、HLS 播放、
+自动换源、继续观看、收藏、设置里的订阅管理、启动自动检查新版本、
+漫威 / DC 分类与内置封面池、播放器控制条与桌面版对齐、弹幕接入（含控制条统计与手动搜弹幕）。
+
+手机端布局已重做并装机验证：抽屉导航（左滑收起）、3 列海报墙、详情页竖排（固定返回键 + 顶部压暗）、
+播放页控制条重排、播放页浮层改底部抽屉、沉浸全屏修黑边、
+设置 / 直播 / 继续观看 / 收藏 / 豆瓣 / 选集抽屉 / 弹幕设置面板逐页核对；
+返回键接上 androidx `OnBackPressedDispatcher`，能逐层关浮层、退页面，最后才退出应用；
+搜索页空态会列「最近搜索」（localStorage 存最近 8 条，可一键清空）。
+
+横屏整套：详情页两栏、侧栏压缩、弹幕设置收到右侧窄卡、海报墙 7 列、挖孔左右避让；
+弹幕「垂直位置」可调（0–40%），显示区域下限降到 10%。
+
+未做：豆瓣登录与评分同步、电视直播真正点开播放的回归、搜索页真机键盘输入流程、
+屏幕常亮。
+
+v1.0.1：App 内更新闭环（多线路 + 断点续传、前台服务保后台下完、通知栏与 App 内双进度、
+FileProvider 装包与「允许安装未知应用」引导、杀进程重开还能从浮条接着装）、
+侧栏 logo 与设置页项目主页统一指向手机版仓库。
+
+v1.0.2：顶栏改成「搜索框 + 右端版本/更新胶囊」（`.upd-chip`，绿色已为最新、橙色有更新），
+搜索框不再吃满整行；侧边栏竖屏 340→286、横屏 300→268。

@@ -1,13 +1,46 @@
-import type { AppSettings, CatKey, FavoriteItem, HistoryItem, Vod, VodBundle } from '@shared/types'
+import type { CatFilter } from '@shared/catfilter'
+import type { AppSettings, CatKey, DoubanCardRef, DoubanStatus, FavoriteItem, HistoryItem, Vod, VodBundle } from '@shared/types'
 import * as svc from './service'
-import { appInfo, getSettings, setSettings } from './stores'
+import { saf } from './saf'
+import { appInfo, getSettings, setSettings, settingsStore, subsStore } from './stores'
+import {
+  addFollow,
+  checkFollows,
+  followStatus,
+  listFollows,
+  markFollowRead,
+  muteFollow,
+  openNotificationSettings,
+  reloadFollows,
+  removeFollow,
+  requestFollowPermission,
+  syncFollowScheduler,
+  type FollowInput
+} from './follows'
 import { resolvePlayUrl } from './resolve'
 import { checkMedia } from './mediaCheck'
-import { pickPlayable } from './pickSource'
+import { pickPlayable, probeSource } from './pickSource'
 import { checkUpdate } from './update'
+import { openInBrowser } from './appUpdate'
+import { doubanWebLogin } from './shell'
+import { consumeLaunchIntent, networkStatus, setWidgetData } from './shell'
+import { doubanCardMark, doubanCardStatus, doubanInterests } from './douban'
+import { metaActor, metaComments, metaCredits, metaDetail } from './meta'
 import { ipFeed } from './ipfeed'
-import { danmakuBase, fetchDanmaku, fetchDanmakuFrom, forgetPick, searchDanmaku, setDanmakuBase } from './danmaku'
+import { danmakuBase, danmakuBases, fetchDanmaku, fetchDanmakuFrom, forgetPick, probeDanmakuBase, searchDanmaku, setDanmakuBase, setDanmakuBases, setDanmakuOnlyDandan } from './danmaku'
 import { APP_VERSION } from './version'
+import * as cloud from './cloudSync'
+import * as backup from './backup'
+import * as privacy from './privacy'
+import * as localMedia from './localMedia'
+import * as downloads from './downloads'
+import * as ai from './ai'
+import * as nas from './nas'
+import * as diag from './diagnostics'
+import * as lan from './lan'
+import * as media from './media'
+import { listReleases } from './update'
+import { metaBackdrop, metaBackdropRefresh, enrichActorAvatar } from './meta'
 
 /** 搜索分片：桌面版靠主进程 send，这里用本地订阅表分发 */
 const searchListeners = new Set<(streamId: string, bundles: VodBundle[]) => void>()
@@ -19,46 +52,69 @@ function buildApi(): Window['api'] {
   return {
     info: appInfo,
     openExternal: async (url: string) => {
-      if (/^https?:\/\//i.test(url)) window.open(url, '_blank')
+      await openInBrowser(url)
     },
 
     settings: {
       get: async () => getSettings(),
-      set: async (patch: Partial<AppSettings>) => setSettings(patch)
+      set: async (patch: Partial<AppSettings>) => {
+        const next = setSettings(patch)
+        if (patch.danmakuBases !== undefined) setDanmakuBases(next.danmakuBases || [])
+        if (patch.danmakuOnlyDandan !== undefined) setDanmakuOnlyDandan(next.danmakuOnlyDandan === true)
+        await settingsStore.flush()
+        return next
+      }
     },
 
-    doubanLogin: async () => ({
-      ok: false,
-      error: '平板端暂未支持一键登录，请到设置里粘贴 Cookie'
-    }),
-    doubanInterests: async () => ({ ok: false, total: 0, items: [], error: '暂未支持' }),
+    // 豆瓣登录：App 内 WebView 登录窗口，登录成功后同进程直接读出 Cookie
+    doubanLogin: async () => doubanWebLogin(),
+    // 豆瓣片单（看过 / 想看 / 在看）：rexxar 接口拉全量后按 status 分栏，走本地缓存
+    doubanInterests: async (status: DoubanStatus | 'wish', force?: boolean) => doubanInterests(status, force),
+    // 卡片长按豆瓣标记：读取当前标记 / 单向写回豆瓣（支持取消标记）
+    doubanCardStatus: async (ref: DoubanCardRef) => doubanCardStatus(ref),
+    doubanCardMark: async (ref: DoubanCardRef, status: DoubanStatus | 'none') => doubanCardMark(ref, status),
 
     subs: {
       list: async () => svc.listSubs(),
+      all: async () => subsStore.get(),
       add: async (url: string, name?: string) => svc.addSub(url, name),
       remove: async (id: string) => svc.removeSub(id),
       toggle: async (id: string, enabled: boolean) => svc.toggleSub(id, enabled),
       sync: async (id: string) => svc.syncSub(id),
-      syncAll: async () => svc.syncAll()
+      syncAll: async () => svc.syncAll(),
+      configUrl: async (id: string) => svc.subConfigUrl(id),
+      pickFile: async () => {
+        const r = await saf.pickFile({ mime: '*/*' })
+        if (!r.ok || !r.uri) throw new Error(r.error || '没有选择文件')
+        return svc.addSubFromUri(r.uri, r.name || '本地订阅.json')
+      }
     },
 
     home: async () => svc.home(),
     homeCached: async () => svc.homeCached(),
     // 漫威 / DC 片池：按关键词扫各站 + 内置封面池，和桌面版同一套规则
     ip: { feed: async (owner: 'marvel' | 'dc', force?: boolean) => ipFeed(owner, force) },
-    categoryFeed: async (bucket: CatKey, page: number) => svc.categoryFeed(bucket, page),
+    categoryFeed: async (
+      bucket: CatKey,
+      page: number,
+      onPartial?: (feed: { items: Vod[]; hasMore: boolean }) => void,
+      filter?: Partial<CatFilter>
+    ) => svc.categoryFeed(bucket, page, onPartial, filter),
+    curatedMix: async (n: number, salt: number, onPartial?: (list: Vod[]) => void) =>
+      svc.curatedMixPicks(n, salt, onPartial),
 
     search: async (wd: string, streamId?: string) =>
       svc.search(wd, (bundles) => {
         for (const fn of searchListeners) fn(streamId ?? '', bundles)
       }),
+    quickSearch: async (wd: string) => svc.quickSearch(wd),
     onSearchChunk: (fn: (streamId: string, bundles: VodBundle[]) => void) => {
       searchListeners.add(fn)
       return () => searchListeners.delete(fn)
     },
 
     detail: async (siteId: string, vodId: string) => svc.detail(siteId, vodId),
-    play: async (siteId: string, vodId: string) => svc.playPayload(siteId, vodId),
+    play: async (siteId: string, vodId: string, name?: string) => svc.playPayload(siteId, vodId, name ?? ''),
     others: async (siteId: string, vodId: string, name: string) =>
       svc.otherSources(siteId, vodId, name),
 
@@ -70,11 +126,15 @@ function buildApi(): Window['api'] {
       name: string,
       animeTitle: string,
       epLabel: string,
-      epIndex: number
-    ) => fetchDanmakuFrom(animeId, epLabel, epIndex, { name, animeTitle }),
+      epIndex: number,
+      provider?: 'local' | 'dandan'
+    ) => fetchDanmakuFrom(animeId, epLabel, epIndex, { name, animeTitle }, provider),
     danmakuForget: async (name: string) => forgetPick(name),
     danmakuBase: () => danmakuBase(),
     danmakuSetBase: (v: string) => setDanmakuBase(v),
+    danmakuBases: () => danmakuBases(),
+    danmakuSetBases: (list: string[]) => setDanmakuBases(list),
+    danmakuProbe: (v: string) => probeDanmakuBase(v),
     resolve: async (url: string, referer?: string) => {
       const r = await resolvePlayUrl(url, referer)
       return { ok: r.ok, url: r.url, direct: r.direct, error: r.error }
@@ -84,14 +144,22 @@ function buildApi(): Window['api'] {
     check: async (url: string, referer?: string) => checkMedia(url, referer),
     pick: async (cands: Vod[], lineIndex: number, epIndex: number) =>
       pickPlayable(cands, lineIndex, epIndex),
+    probeSource: async (vod: Vod, lineIndex: number, epIndex: number) =>
+      probeSource(vod, lineIndex, epIndex),
 
     meta: {
-      detail: async () => null,
-      comments: async () => [],
+      detail: async (name: string, year: string) => metaDetail(name, year),
+      comments: async (name: string, year: string) => metaComments(name, year),
       touch: async () => null,
       hints: async () => [],
       warm: async () => 0,
-      onRating: unsub
+      onRating: unsub,
+      credits: async (subjectId: string, name: string, year: string) =>
+        metaCredits(subjectId, name, year),
+      actor: async (actorId: string) => metaActor(actorId),
+      backdrop: async (name: string, year: string) => metaBackdrop(name, year),
+      backdropRefresh: async (name: string, year: string) => metaBackdropRefresh(name, year),
+      enrichAvatar: async (name: string, current?: string) => enrichActorAvatar(name, current)
     },
 
     library: {
@@ -104,6 +172,22 @@ function buildApi(): Window['api'] {
       removeFavorite: async (siteId: string, vodId: string) => svc.removeFavorite(siteId, vodId)
     },
 
+    // 追剧：本地条目 + 前台检查 + 原生后台定时检查/通知
+    follow: {
+      list: async () => listFollows(),
+      reload: async () => reloadFollows(),
+      add: async (input: FollowInput) => addFollow(input),
+      remove: async (siteId: string, vodId: string) => removeFollow(siteId, vodId),
+      mute: async (siteId: string, vodId: string, muted: boolean) =>
+        muteFollow(siteId, vodId, muted),
+      markRead: async (siteId: string, vodId: string) => markFollowRead(siteId, vodId),
+      check: async () => checkFollows(),
+      sync: async () => syncFollowScheduler(),
+      status: async () => followStatus(),
+      requestPermission: async () => requestFollowPermission(),
+      openSettings: async () => openNotificationSettings()
+    },
+
     live: async (refresh?: boolean) => svc.live(Boolean(refresh)),
 
     update: {
@@ -114,12 +198,154 @@ function buildApi(): Window['api'] {
       onProgress: unsub
     },
 
+    /* ---------------- 新增：本地视频 / 离线下载 / 云同步 / 备份 / 隐私 / AI / NAS / 维护 ---------------- */
+    downloads: {
+      list: async () => downloads.listDownloads(),
+      enqueue: async (input: Parameters<typeof downloads.enqueueDownloads>[0]) =>
+        downloads.enqueueDownloads(input),
+      retry: async (id: string) => {
+        await downloads.retryDownload(id)
+      },
+      pause: async (id: string) => {
+        await downloads.pauseDownload(id)
+      },
+      remove: async (id: string) => downloads.removeDownload(id),
+      clearDone: async () => downloads.clearDoneDownloads(),
+      move: async (id: string, dir: number) => downloads.moveDownload(id, dir),
+      kick: async () => downloads.kickDownloads(),
+      cleanupWatched: async (id: string) => downloads.cleanupWatched(id),
+      playableUrl: (task: Parameters<typeof downloads.downloadPlayableUrl>[0]) =>
+        downloads.downloadPlayableUrl(task)
+    },
+
+    launch: {
+      consume: async () => consumeLaunchIntent()
+    },
+
+    network: {
+      status: async () => networkStatus()
+    },
+
+    widget: {
+      setContinue: async (o: { has: boolean; title: string; sub: string; progress: number }) =>
+        setWidgetData(o)
+    },
+
+    localVideos: {
+      list: async () => localMedia.listLocalVideos(),
+      pick: async () => localMedia.pickLocalVideos(),
+      remove: async (id: string) => localMedia.removeLocalVideo(id),
+      rename: async (id: string, name: string) => localMedia.renameLocalVideo(id, name),
+      saveMeta: async (
+        id: string,
+        patch: Parameters<typeof localMedia.updateLocalMeta>[1]
+      ) => localMedia.updateLocalMeta(id, patch),
+      saveProgress: (id: string, position: number, duration: number) =>
+        localMedia.saveLocalProgress(id, position, duration),
+      playableUrl: (uri: string) => localMedia.localPlayableUrl(uri)
+    },
+
+    sync: {
+      config: async () => cloud.syncConfig(),
+      pickFolder: async () => cloud.pickSyncFolder(),
+      set: async (patch: Parameters<typeof cloud.setSyncConfig>[0]) => cloud.setSyncConfig(patch),
+      now: async () => cloud.syncNow()
+    },
+
+    backup: {
+      export: async () => backup.exportBackup(),
+      import: async () => backup.importBackup()
+    },
+
+    privacy: {
+      status: async () => privacy.privacyStatus(),
+      setup: async (pin: string) => privacy.setupPrivacy(pin),
+      unlock: async (pin: string) => privacy.unlockPrivacy(pin),
+      lock: async () => {
+        privacy.lockPrivacy()
+      },
+      changePin: async (oldPin: string, newPin: string) => privacy.changePrivacyPin(oldPin, newPin),
+      reset: async (pin: string) => privacy.resetPrivacyData(pin),
+      setPrivateMode: async (on: boolean) => privacy.setPrivateMode(on),
+      favorites: async () => privacy.privacyFavorites(),
+      addFavorite: async (item: FavoriteItem) => privacy.addPrivateFavorite(item),
+      removeFavorite: async (siteId: string, vodId: string) =>
+        privacy.removePrivateFavorite(siteId, vodId),
+      history: async () => privacy.privacyHistory(),
+      removeHistory: async (siteId: string, vodId: string) =>
+        privacy.removePrivateHistory(siteId, vodId),
+      clearHistory: async () => {
+        privacy.clearPrivateHistory()
+      },
+      hiddenSubs: async () => privacy.hiddenSubIds(),
+      setSubHidden: async (id: string, hidden: boolean) => privacy.setSubHidden(id, hidden)
+    },
+
+    ai: {
+      chat: async (messages: { role: 'system' | 'user' | 'assistant'; content: string }[]) =>
+        ai.aiChat(messages),
+      resolvePicks: async (content: string) => ai.aiResolvePicks(content),
+      systemPrompt: () => ai.AI_SYSTEM_PROMPT
+    },
+
+    nas: {
+      config: async () => nas.getNasConfig(),
+      setConfig: async (patch: Parameters<typeof nas.setNasConfig>[0]) => nas.setNasConfig(patch),
+      test: async (cfg?: Parameters<typeof nas.testNas>[0]) => nas.testNas(cfg || nas.getNasConfig()),
+      list: async (path: string, cfg?: Parameters<typeof nas.nasList>[0]) =>
+        nas.nasList(cfg || nas.getNasConfig(), path)
+    },
+
+    diagnostics: {
+      siteHealth: async () => diag.siteHealth(),
+      runtimeStatus: async () => diag.runtimeProbe(),
+      cacheInfo: async () => diag.cacheInfo(),
+      clearCaches: async () => diag.clearAppCaches(),
+      crashList: async () => diag.listCrashLog(),
+      crashClear: async () => {
+        await diag.clearCrashLog()
+      },
+      crashExport: async () => diag.exportCrashLog(),
+      releases: async () => listReleases()
+    },
+
+    lan: {
+      start: async (items: { name: string; path: string }[]) => lan.lanStart(items),
+      stop: async () => {
+        await lan.lanStop()
+      },
+      status: async () => lan.lanStatus()
+    },
+
+    media: {
+      set: async (o: {
+        title: string
+        subtitle: string
+        playing: boolean
+        hasNext: boolean
+        hasPrev: boolean
+        autoPip?: boolean
+      }) => media.setMediaState(o),
+      clear: async () => {
+        await media.clearMediaState()
+      },
+      pip: async (width?: number, height?: number) => media.enterPip(width ?? 16, height ?? 9),
+      setBackgroundPlay: async (enabled: boolean) => media.setBackgroundPlay(enabled),
+      background: async () => media.background(),
+      getScreenBrightness: async () => media.getScreenBrightness(),
+      setScreenBrightness: async (value: number) => media.setScreenBrightness(value),
+      resetScreenBrightness: async () => media.resetScreenBrightness()
+    },
+
     win: {
       min: noop,
       max: noop,
       close: noop,
       state: async () => ({ maximized: false, fullScreen: true, pinned: false }),
-      mini: async () => false,
+      mini: async () => {
+        const ok = await media.enterPip(16, 9)
+        return ok ? false : false
+      },
       pin: async () => false,
       onMini: unsub,
       answerClose: noop,
@@ -131,3 +357,4 @@ function buildApi(): Window['api'] {
 }
 
 export { buildApi }
+

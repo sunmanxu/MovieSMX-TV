@@ -48,6 +48,7 @@ export type IconName =
   | 'qr'
   | 'refresh'
   | 'search'
+  | 'mic'
   | 'settings'
   | 'star'
   | 'trash'
@@ -87,6 +88,8 @@ export type IconName =
   | 'theme'
   | 'palette'
   | 'external'
+  | 'bell'
+  | 'more'
 
 const ALIAS: Record<string, IconName> = {
   "continue": "play-circle",
@@ -104,7 +107,8 @@ const ALIAS: Record<string, IconName> = {
   "window-min-10": "window-min",
   "window-restore-10": "window-restore",
   "settings-solid": "settings",
-  "settings-slider": "settings"
+  "settings-slider": "settings",
+  "shirt": "theme"
 }
 
 const BODY: Record<IconName, React.ReactElement> = {
@@ -171,8 +175,8 @@ const BODY: Record<IconName, React.ReactElement> = {
   <path d="M22 6a2 2 0 0 0-3.414-1.414l-6 6a2 2 0 0 0 0 2.828l6 6A2 2 0 0 0 22 18z"  /></>),
   'skip-next': (<><path d="M12 6a2 2 0 0 1 3.414-1.414l6 6a2 2 0 0 1 0 2.828l-6 6A2 2 0 0 1 12 18z"  />
   <path d="M2 6a2 2 0 0 1 3.414-1.414l6 6a2 2 0 0 1 0 2.828l-6 6A2 2 0 0 1 2 18z"  /></>),
-  'skip-prev': (<><path d="M17.971 4.285A2 2 0 0 1 21 6v12a2 2 0 0 1-3.029 1.715l-9.997-5.998a2 2 0 0 1-.003-3.432z"  />
-  <path d="M3 20V4"  /></>),
+  'skip-prev': (<><g transform="translate(24 0) scale(-1 1)"><path d="M12 6a2 2 0 0 1 3.414-1.414l6 6a2 2 0 0 1 0 2.828l-6 6A2 2 0 0 1 12 18z"  />
+  <path d="M2 6a2 2 0 0 1 3.414-1.414l6 6a2 2 0 0 1 0 2.828l-6 6A2 2 0 0 1 2 18z"  /></g></>),
   'swap': (<><path d="M8 3 4 7l4 4"  />
   <path d="M4 7h16"  />
   <path d="m16 21 4-4-4-4"  />
@@ -247,6 +251,9 @@ const BODY: Record<IconName, React.ReactElement> = {
   <path d="M8 16H3v5"  /></>),
   'search': (<><path d="m21 21-4.34-4.34"  />
   <circle cx="11" cy="11" r="8"  /></>),
+  'mic': (<><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"  />
+  <path d="M19 10v2a7 7 0 0 1-14 0v-2"  />
+  <path d="M12 19v3"  /></>),
   'settings': (<><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"  />
   <circle cx="12" cy="12" r="3"  /></>),
   'star': (<><path d="M11.525 2.295a.53.53 0 0 1 .95 0l2.31 4.679a2.12 2.12 0 0 0 1.595 1.16l5.166.756a.53.53 0 0 1 .294.904l-3.736 3.638a2.12 2.12 0 0 0-.611 1.878l.882 5.14a.53.53 0 0 1-.771.56l-4.618-2.428a2.12 2.12 0 0 0-1.973 0L6.396 21.01a.53.53 0 0 1-.77-.56l.881-5.139a2.12 2.12 0 0 0-.611-1.879L2.16 9.795a.53.53 0 0 1 .294-.906l5.165-.755a2.12 2.12 0 0 0 1.597-1.16z"  /></>),
@@ -360,6 +367,9 @@ const BODY: Record<IconName, React.ReactElement> = {
   'external': (<><path d="M15 3h6v6"  />
   <path d="M10 14 21 3"  />
   <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"  /></>),
+  'bell': (<><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"  />
+  <path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"  /></>),
+  'more': (<><circle cx="12" cy="12" r="1"  /><circle cx="19" cy="12" r="1"  /><circle cx="5" cy="12" r="1"  /></>),
 }
 
 export interface IconProps {

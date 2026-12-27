@@ -76,12 +76,36 @@ async function request(
   }
 }
 
+/** 取原始字节（脚本 / 猫源包校验 MD5 必须基于原始字节，避免文本解码改动内容） */
+export async function httpBytes(url: string, o: HttpOpts = {}): Promise<Uint8Array> {
+  try {
+    const res = await request(url, 'arraybuffer', o)
+    if (res.status < 200 || res.status >= 300) throw new Error(`HTTP ${res.status}`)
+    return new Uint8Array(toArrayBuffer(res.data))
+  } catch (err) {
+    const msg = String((err as Error)?.message ?? '')
+    const left = o.retries ?? 1
+    if (left > 0 && /network|timeout|timed out|failed|ECONN|aborted|reset/i.test(msg)) {
+      await new Promise((r) => setTimeout(r, 350))
+      return httpBytes(url, { ...o, retries: left - 1 })
+    }
+    throw err
+  }
+}
+
 /** 取文本。网络层失败重试一次，HTTP 4xx/5xx 不重试 */
 export async function httpText(url: string, o: HttpOpts = {}): Promise<string> {
   try {
     const res = await request(url, 'text', o)
     if (res.status < 200 || res.status >= 300) throw new Error(`HTTP ${res.status}`)
-    return String(res.data ?? '')
+    // CapacitorHttp 遇到 application/json 响应会直接回成对象，这里统一转回 JSON 文本
+    if (typeof res.data === 'string') return res.data
+    if (res.data == null) return ''
+    try {
+      return JSON.stringify(res.data)
+    } catch {
+      return String(res.data)
+    }
   } catch (err) {
     const msg = String((err as Error)?.message ?? '')
     const left = o.retries ?? 1
@@ -99,6 +123,90 @@ export async function httpJson<T>(url: string, o: HttpOpts = {}): Promise<T> {
     headers: { Accept: 'application/json,*/*', ...(o.headers ?? {}) }
   })
   return JSON.parse(text) as T
+}
+
+/** POST JSON（AI 对话等）：原生走 CapacitorHttp，浏览器退回 fetch */
+export async function httpPostJson<T>(
+  url: string,
+  body: unknown,
+  o: HttpOpts = {}
+): Promise<T> {
+  const timeout = o.timeout ?? 30000
+  if (native) {
+    const res = await CapacitorHttp.request({
+      url,
+      method: 'POST',
+      headers: { ...baseHeaders(o), 'Content-Type': 'application/json', ...(o.headers ?? {}) },
+      data: typeof body === 'string' ? body : JSON.stringify(body),
+      responseType: 'text',
+      connectTimeout: timeout,
+      readTimeout: timeout
+    })
+    if (res.status < 200 || res.status >= 300) {
+      const d = res.data
+      const msg = typeof d === 'object' && d ? JSON.stringify(d) : String(d ?? '')
+      throw new Error(`HTTP ${res.status}${msg ? `：${msg.slice(0, 180)}` : ''}`)
+    }
+    if (typeof res.data === 'string') {
+      try {
+        return JSON.parse(res.data) as T
+      } catch {
+        return res.data as unknown as T
+      }
+    }
+    return res.data as T
+  }
+  const ctl = new AbortController()
+  const timer = setTimeout(() => ctl.abort(), timeout)
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      signal: ctl.signal,
+      headers: { ...baseHeaders(o), 'Content-Type': 'application/json', ...(o.headers ?? {}) },
+      body: JSON.stringify(body)
+    })
+    if (!res.ok) throw new Error(`HTTP ${res.status}`)
+    return (await res.json()) as T
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/** 任意方法取文本（WebDAV PROPFIND 等） */
+export async function httpRequestText(
+  url: string,
+  method: string,
+  o: HttpOpts & { body?: string } = {}
+): Promise<{ status: number; text: string; headers: Record<string, string> }> {
+  const timeout = o.timeout ?? 15000
+  if (native) {
+    const res = await CapacitorHttp.request({
+      url,
+      method,
+      headers: baseHeaders(o),
+      data: o.body,
+      responseType: 'text',
+      connectTimeout: timeout,
+      readTimeout: timeout
+    })
+    const text = typeof res.data === 'string' ? res.data : res.data == null ? '' : JSON.stringify(res.data)
+    return { status: res.status, text, headers: (res.headers ?? {}) as Record<string, string> }
+  }
+  const ctl = new AbortController()
+  const timer = setTimeout(() => ctl.abort(), timeout)
+  try {
+    const res = await fetch(url, {
+      method,
+      signal: ctl.signal,
+      headers: baseHeaders(o),
+      body: o.body
+    })
+    const headers: Record<string, string> = {}
+    res.headers.forEach((v, k) => (headers[k] = v))
+    return { status: res.status, text: await res.text(), headers }
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 /** 取二进制：封面、m3u8 切片都走这里 */

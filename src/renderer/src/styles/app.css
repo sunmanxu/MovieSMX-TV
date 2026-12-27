@@ -97,9 +97,11 @@ a {
   background-clip: padding-box;
 }
 
-::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.22);
-  background-clip: padding-box;
+@media (hover: hover) and (pointer: fine) {
+  ::-webkit-scrollbar-thumb:hover {
+    background: rgba(255, 255, 255, 0.22);
+    background-clip: padding-box;
+  }
 }
 
 ::-webkit-scrollbar-track {
@@ -157,7 +159,7 @@ a {
   flex: 0 0 176px;
   display: flex;
   flex-direction: column;
-  padding: 12px 9px 12px;
+  padding: 12px 6px 12px;
   border-right: 1px solid var(--line);
   background: linear-gradient(180deg, #101318, #0b0d10 62%);
 }
@@ -166,7 +168,7 @@ a {
   display: flex;
   align-items: center;
   gap: 9px;
-  padding: 0 5px 16px;
+  padding: 0 2px 16px;
 }
 
 .logo-btn {
@@ -191,9 +193,11 @@ a {
   -webkit-user-drag: none;
 }
 
-.logo-btn:hover {
-  transform: translateY(-1px) scale(1.04);
-  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.5);
+@media (hover: hover) and (pointer: fine) {
+  .logo-btn:hover {
+    transform: translateY(-1px) scale(1.04);
+    box-shadow: 0 8px 22px rgba(0, 0, 0, 0.5);
+  }
 }
 
 .logo-btn:active {
@@ -224,23 +228,25 @@ a {
   align-items: center;
   gap: 9px;
   height: 38px;
-  padding: 0 9px;
+  padding: 0 7px;
   border-radius: 10px;
   color: var(--text-2);
   font-size: 13px;
   transition: background 160ms var(--ease), color 160ms var(--ease);
 }
 
-.nav-item:hover {
-  background: rgba(255, 255, 255, 0.05);
-  color: var(--text);
+@media (hover: hover) and (pointer: fine) {
+  .nav-item:hover {
+    background: rgba(255, 255, 255, 0.05);
+    color: var(--text);
+  }
 }
 
 .nav-item.active {
   background: linear-gradient(90deg, rgba(59, 130, 246, 0.22), rgba(59, 130, 246, 0.05));
   color: #d5e5ff;
   font-weight: 600;
-  padding-left: 12px;
+  padding-left: 9px;
 }
 
 .nav-item.active::before {
@@ -318,6 +324,15 @@ a {
   background: rgba(255, 255, 255, 0.05);
 }
 
+/* 顶栏搜索不做蓝色焦点描边，只轻微提亮底和边线 */
+.search-box input:focus,
+.search-box input:focus-visible {
+  outline: none;
+  border-color: rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.075);
+  box-shadow: none;
+}
+
 .search-icon {
   position: absolute;
   left: 13px;
@@ -374,11 +389,13 @@ a {
     border-color 160ms var(--ease);
 }
 
-.upd-btn:hover {
-  opacity: 1;
-  color: var(--text-2);
-  background: rgba(255, 255, 255, 0.05);
-  border-color: var(--line);
+@media (hover: hover) and (pointer: fine) {
+  .upd-btn:hover {
+    opacity: 1;
+    color: var(--text-2);
+    background: rgba(255, 255, 255, 0.05);
+    border-color: var(--line);
+  }
 }
 
 /* 有新版本：绿，但不刺眼——半透明底、细边框 */
@@ -389,10 +406,12 @@ a {
   border-color: rgba(74, 222, 128, 0.32);
 }
 
-.upd-btn.is-new:hover {
-  background: rgba(74, 222, 128, 0.2);
-  border-color: rgba(74, 222, 128, 0.5);
-  color: #86efac;
+@media (hover: hover) and (pointer: fine) {
+  .upd-btn.is-new:hover {
+    background: rgba(74, 222, 128, 0.2);
+    border-color: rgba(74, 222, 128, 0.5);
+    color: #86efac;
+  }
 }
 
 /* 已是最新：版本号旁边一个小对勾，压得很轻 */
@@ -469,14 +488,18 @@ body.mx-idle .art-video-player .art-bottom .art-progress {
   transition: background 140ms var(--ease), color 140ms var(--ease);
 }
 
-.win-btn:hover {
-  background: rgba(255, 255, 255, 0.1);
-  color: var(--text);
+@media (hover: hover) and (pointer: fine) {
+  .win-btn:hover {
+    background: rgba(255, 255, 255, 0.1);
+    color: var(--text);
+  }
 }
 
-.win-btn.close:hover {
-  background: #dc2626;
-  color: #fff;
+@media (hover: hover) and (pointer: fine) {
+  .win-btn.close:hover {
+    background: #dc2626;
+    color: #fff;
+  }
 }
 
 /* ------------------------------------------------------------------ 按钮 */
@@ -497,8 +520,10 @@ body.mx-idle .art-video-player .art-bottom .art-progress {
   transition: background 150ms var(--ease), border-color 150ms var(--ease), transform 120ms var(--ease);
 }
 
-.btn:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.1);
+@media (hover: hover) and (pointer: fine) {
+  .btn:hover:not(:disabled) {
+    background: rgba(255, 255, 255, 0.1);
+  }
 }
 
 .btn:active:not(:disabled) {
@@ -532,8 +557,10 @@ body.mx-idle .art-video-player .art-bottom .art-progress {
   box-shadow: 0 8px 20px rgba(37, 99, 235, 0.3);
 }
 
-.btn-primary:hover:not(:disabled) {
-  background: linear-gradient(180deg, #4a8dfa, #2f6fee);
+@media (hover: hover) and (pointer: fine) {
+  .btn-primary:hover:not(:disabled) {
+    background: linear-gradient(180deg, #4a8dfa, #2f6fee);
+  }
 }
 
 .btn-soft {
@@ -547,8 +574,10 @@ body.mx-idle .art-video-player .art-bottom .art-progress {
   border-color: rgba(239, 68, 68, 0.3);
 }
 
-.btn-danger:hover:not(:disabled) {
-  background: rgba(239, 68, 68, 0.14);
+@media (hover: hover) and (pointer: fine) {
+  .btn-danger:hover:not(:disabled) {
+    background: rgba(239, 68, 68, 0.14);
+  }
 }
 
 .link-btn {
@@ -557,8 +586,10 @@ body.mx-idle .art-video-player .art-bottom .art-progress {
   padding: 0;
 }
 
-.link-btn:hover {
-  text-decoration: underline;
+@media (hover: hover) and (pointer: fine) {
+  .link-btn:hover {
+    text-decoration: underline;
+  }
 }
 
 .icon-btn {
@@ -571,9 +602,11 @@ body.mx-idle .art-video-player .art-bottom .art-progress {
   border: 1px solid transparent;
 }
 
-.icon-btn:hover {
-  background: rgba(255, 255, 255, 0.08);
-  color: var(--text);
+@media (hover: hover) and (pointer: fine) {
+  .icon-btn:hover {
+    background: rgba(255, 255, 255, 0.08);
+    color: var(--text);
+  }
 }
 
 .spin {
@@ -656,8 +689,10 @@ body.mx-idle .art-video-player .art-bottom .art-progress {
   color: var(--text-3);
 }
 
-a.section-more:hover {
-  color: var(--accent);
+@media (hover: hover) and (pointer: fine) {
+  a.section-more:hover {
+    color: var(--accent);
+  }
 }
 
 .notice {
@@ -729,7 +764,7 @@ a.section-more:hover {
 
 .poster img {
   position: absolute;
-  inset: 0;
+  top: 0; right: 0; bottom: 0; left: 0;
   width: 100%;
   height: 100%;
   object-fit: cover;
@@ -743,33 +778,40 @@ a.section-more:hover {
   opacity: 1;
 }
 
-/* 取不到封面时本地画的那张「占位海报」：
-   按片名取一个固定色相（同一部片每次都是同一个颜色），配大字首字，
-   整屏都是占位时也不至于一片死灰。 */
 .poster-ph {
   position: absolute;
-  inset: 0;
+  top: 0; right: 0; bottom: 0; left: 0;
   display: grid;
   place-items: center;
-  font-size: 40px;
+  font-size: 38px;
   font-weight: 800;
   letter-spacing: 1px;
-  color: rgba(255, 255, 255, 0.5);
-  text-shadow: 0 2px 20px rgba(0, 0, 0, 0.6);
-  background:
-    radial-gradient(125% 95% at 22% 0%, hsl(var(--ph-h, 218) 60% 42% / 0.5), transparent 62%),
-    radial-gradient(90% 70% at 92% 100%, hsl(var(--ph-h, 218) 55% 34% / 0.32), transparent 66%),
-    linear-gradient(158deg, hsl(var(--ph-h, 218) 28% 19%), #0e1115 82%);
+  color: rgba(255, 255, 255, 0.24);
+  text-shadow: 0 2px 18px rgba(0, 0, 0, 0.55);
 }
 
-.poster-ph::after {
-  content: '';
-  position: absolute;
-  inset: 7px;
-  border: 1px solid rgba(255, 255, 255, 0.07);
-  border-radius: 5px;
+/* 图在下载中：首字收起来，底下走一道很轻的扫光，明确是"还在加载"而不是"没图" */
+.poster.is-loading .poster-ph {
+  color: transparent;
+  text-shadow: none;
+  background: linear-gradient(
+    100deg,
+    rgba(255, 255, 255, 0.035) 30%,
+    rgba(255, 255, 255, 0.085) 50%,
+    rgba(255, 255, 255, 0.035) 70%
+  );
+  background-size: 220% 100%;
+  animation: ph-shimmer 1.35s linear infinite;
 }
 
+@keyframes ph-shimmer {
+  from {
+    background-position: 160% 0;
+  }
+  to {
+    background-position: -60% 0;
+  }
+}
 
 .vod-card {
   width: 152px;
@@ -781,9 +823,11 @@ a.section-more:hover {
   transition: transform 220ms var(--ease-out), box-shadow 220ms var(--ease-out);
 }
 
-.vod-card:hover .poster {
-  transform: translateY(-4px) scale(1.02);
-  box-shadow: 0 16px 34px rgba(0, 0, 0, 0.55);
+@media (hover: hover) and (pointer: fine) {
+  .vod-card:hover .poster {
+    transform: translateY(-4px) scale(1.02);
+    box-shadow: 0 16px 34px rgba(0, 0, 0, 0.55);
+  }
 }
 
 .vod-card-body {
@@ -867,15 +911,17 @@ a.section-more:hover {
   border-radius: 0;
 }
 
-.continue-card:hover .continue-poster {
-  transform: translateY(-3px);
-  border-color: var(--line-2);
-  box-shadow: 0 18px 34px rgba(0, 0, 0, 0.5);
+@media (hover: hover) and (pointer: fine) {
+  .continue-card:hover .continue-poster {
+    transform: translateY(-3px);
+    border-color: var(--line-2);
+    box-shadow: 0 18px 34px rgba(0, 0, 0, 0.5);
+  }
 }
 
 .continue-play {
   position: absolute;
-  inset: 0;
+  top: 0; right: 0; bottom: 0; left: 0;
   display: grid;
   place-items: center;
   background: rgba(0, 0, 0, 0.34);
@@ -893,8 +939,10 @@ a.section-more:hover {
   backdrop-filter: blur(4px);
 }
 
-.continue-card:hover .continue-play {
-  opacity: 1;
+@media (hover: hover) and (pointer: fine) {
+  .continue-card:hover .continue-play {
+    opacity: 1;
+  }
 }
 
 .continue-ep {
@@ -1009,10 +1057,16 @@ a.section-more:hover {
   transition: opacity 150ms var(--ease);
 }
 
-.fav-item:hover .icon-btn,
 .fav-item:focus-within .icon-btn {
   opacity: 1;
   pointer-events: auto;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .fav-item:hover .icon-btn {
+    opacity: 1;
+    pointer-events: auto;
+  }
 }
 
 /* ------------------------------------------------------------------ 详情 */
@@ -1056,9 +1110,11 @@ a.section-more:hover {
   font-size: 12.5px;
 }
 
-.back-link:hover {
-  background: rgba(255, 255, 255, 0.1);
-  color: var(--text);
+@media (hover: hover) and (pointer: fine) {
+  .back-link:hover {
+    background: rgba(255, 255, 255, 0.1);
+    color: var(--text);
+  }
 }
 
 .detail-hero {
@@ -1152,9 +1208,11 @@ a.section-more:hover {
   transition: all 160ms var(--ease);
 }
 
-.source-chip:hover {
-  background: rgba(255, 255, 255, 0.08);
-  border-color: var(--line-2);
+@media (hover: hover) and (pointer: fine) {
+  .source-chip:hover {
+    background: rgba(255, 255, 255, 0.08);
+    border-color: var(--line-2);
+  }
 }
 
 .source-chip.active {
@@ -1191,13 +1249,109 @@ a.section-more:hover {
   text-align: left;
 }
 
-.source-item:hover {
-  background: rgba(255, 255, 255, 0.08);
+@media (hover: hover) and (pointer: fine) {
+  .source-item:hover {
+    background: rgba(255, 255, 255, 0.08);
+  }
 }
 
 .source-item.active {
   border-color: var(--accent-line);
   background: var(--accent-dim);
+}
+
+.source-main {
+  min-width: 0;
+  flex: 1;
+}
+
+.source-item .source-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.source-tail {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+
+.source-probe-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.source-probe-reset {
+  padding: 2px 7px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-3);
+  font-size: 10.5px;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.source-probe {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.source-probe .sp-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+  flex: 0 0 auto;
+}
+
+.source-probe.is-loading {
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text-3);
+}
+
+.source-probe.is-loading .sp-dot {
+  animation: sp-pulse 1s ease-in-out infinite;
+}
+
+.source-probe.is-good {
+  background: rgba(74, 222, 128, 0.1);
+  border-color: rgba(74, 222, 128, 0.18);
+  color: #4ade80;
+}
+
+.source-probe.is-slow {
+  background: rgba(251, 191, 36, 0.1);
+  border-color: rgba(251, 191, 36, 0.18);
+  color: #fbbf24;
+}
+
+.source-probe.is-bad {
+  background: rgba(248, 113, 113, 0.1);
+  border-color: rgba(248, 113, 113, 0.18);
+  color: #f87171;
+}
+
+@keyframes sp-pulse {
+  0%,
+  100% {
+    opacity: 0.35;
+  }
+  50% {
+    opacity: 1;
+  }
 }
 
 .chip-row {
@@ -1221,9 +1375,11 @@ a.section-more:hover {
   transition: all 150ms var(--ease);
 }
 
-.chip:hover {
-  background: rgba(255, 255, 255, 0.09);
-  color: var(--text);
+@media (hover: hover) and (pointer: fine) {
+  .chip:hover {
+    background: rgba(255, 255, 255, 0.09);
+    color: var(--text);
+  }
 }
 
 .chip.active {
@@ -1264,10 +1420,12 @@ a.section-more:hover {
   transition: all 150ms var(--ease);
 }
 
-.episode:hover {
-  background: rgba(255, 255, 255, 0.09);
-  border-color: var(--line-2);
-  color: var(--text);
+@media (hover: hover) and (pointer: fine) {
+  .episode:hover {
+    background: rgba(255, 255, 255, 0.09);
+    border-color: var(--line-2);
+    color: var(--text);
+  }
 }
 
 .episode.saved {
@@ -1286,7 +1444,7 @@ a.section-more:hover {
 
 .player-page {
   position: fixed;
-  inset: 0;
+  top: 0; right: 0; bottom: 0; left: 0;
   z-index: 40;
   background: #000;
   overflow: hidden;
@@ -1294,7 +1452,8 @@ a.section-more:hover {
 
 .player-stage {
   position: absolute;
-  inset: 0;
+  top: 0; right: 0; bottom: 0; left: 0;
+  touch-action: none;
 }
 
 .player-top {
@@ -1396,8 +1555,10 @@ a.section-more:hover {
   font-size: 19px;
 }
 
-.art-video-player .art-control:hover {
-  color: #fff;
+@media (hover: hover) and (pointer: fine) {
+  .art-video-player .art-control:hover {
+    color: #fff;
+  }
 }
 
 /* 调音量时 Artplayer 会在左上角弹一条「Volume: 80」提示，这里整条关掉 */
@@ -1442,9 +1603,11 @@ a.section-more:hover {
   transition: color 160ms var(--ease), opacity 160ms var(--ease);
 }
 
-.art-video-player .art-control:hover .mx-dm-ic {
-  background: transparent;
-  border-color: transparent;
+@media (hover: hover) and (pointer: fine) {
+  .art-video-player .art-control:hover .mx-dm-ic {
+    background: transparent;
+    border-color: transparent;
+  }
 }
 
 .art-video-player .art-control .mx-dm-ic > i {
@@ -1484,8 +1647,10 @@ a.section-more:hover {
 }
 
 /* 齿轮转一下，设不设置一眼就分得清；触屏没有 hover，靠按下触发 */
-.art-video-player .art-control:hover .mx-dm-ic.gear .mx-dm-flag {
-  transform: rotate(90deg);
+@media (hover: hover) and (pointer: fine) {
+  .art-video-player .art-control:hover .mx-dm-ic.gear .mx-dm-flag {
+    transform: rotate(90deg);
+  }
 }
 
 /*
@@ -1525,7 +1690,7 @@ a.section-more:hover {
 /* ------------------------------------------------------- 手动搜弹幕弹窗 */
 .dms-mask {
   position: fixed;
-  inset: 0;
+  top: 0; right: 0; bottom: 0; left: 0;
   z-index: 60;
   display: grid;
   place-items: center;
@@ -1568,9 +1733,11 @@ a.section-more:hover {
   cursor: pointer;
 }
 
-.dms-x:hover {
-  background: rgba(255, 255, 255, 0.06);
-  color: var(--text);
+@media (hover: hover) and (pointer: fine) {
+  .dms-x:hover {
+    background: rgba(255, 255, 255, 0.06);
+    color: var(--text);
+  }
 }
 
 .dms-body {
@@ -1612,6 +1779,35 @@ a.section-more:hover {
   white-space: nowrap;
 }
 
+/* 片头/片尾跳过点设置弹窗 */
+.skip-panel {
+  width: min(440px, 88vw);
+}
+
+.skip-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.skip-grid .btn {
+  justify-content: center;
+  text-align: center;
+  min-height: 36px;
+  white-space: normal;
+  line-height: 1.3;
+}
+
+.skip-grid .btn:disabled {
+  opacity: 0.42;
+}
+
+@media (max-width: 420px) {
+  .skip-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
 .dms-ep {
   font-size: 12px;
   color: var(--text-4);
@@ -1646,8 +1842,10 @@ a.section-more:hover {
   cursor: pointer;
 }
 
-.dms-clear:hover:not(:disabled) {
-  background: rgba(59, 130, 246, 0.14);
+@media (hover: hover) and (pointer: fine) {
+  .dms-clear:hover:not(:disabled) {
+    background: rgba(59, 130, 246, 0.14);
+  }
 }
 
 .dms-clear:disabled {
@@ -1676,9 +1874,11 @@ a.section-more:hover {
   transition: border-color 150ms var(--ease), background 150ms var(--ease);
 }
 
-.dms-item:hover:not(:disabled) {
-  border-color: var(--accent-line);
-  background: var(--bg-4);
+@media (hover: hover) and (pointer: fine) {
+  .dms-item:hover:not(:disabled) {
+    border-color: var(--accent-line);
+    background: var(--bg-4);
+  }
 }
 
 .dms-item:disabled {
@@ -1729,8 +1929,10 @@ a.section-more:hover {
   margin-left: 2px;
 }
 
-.app-player .win-btn:hover {
-  background: rgba(255, 255, 255, 0.12);
+@media (hover: hover) and (pointer: fine) {
+  .app-player .win-btn:hover {
+    background: rgba(255, 255, 255, 0.12);
+  }
 }
 
 .app-player .win-btn:focus,
@@ -1747,8 +1949,10 @@ a.section-more:hover {
   color: var(--accent);
 }
 
-.win-btn.pin.on:hover {
-  background: rgba(59, 130, 246, 0.18);
+@media (hover: hover) and (pointer: fine) {
+  .win-btn.pin.on:hover {
+    background: rgba(59, 130, 246, 0.18);
+  }
 }
 
 .player-top button {
@@ -1762,6 +1966,158 @@ a.section-more:hover {
   align-items: baseline;
   gap: 8px;
   overflow: hidden;
+}
+
+/* 播放页顶栏「画中画」图标按钮：挪到后台播放左边，和它贴着一起靠右 */
+.player-top .player-mini-btn {
+  margin-left: auto;
+}
+
+.player-top .player-mini-btn + .bg-play-btn {
+  margin-left: 0;
+}
+
+.player-mini-btn {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.28);
+  color: rgba(255, 255, 255, 0.82);
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  transition: background 160ms var(--ease), border-color 160ms var(--ease), color 160ms var(--ease);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .player-mini-btn:hover {
+    color: #fff;
+    background: rgba(255, 255, 255, 0.14);
+  }
+}
+
+.player-mini-btn.on {
+  color: #fff;
+  border-color: transparent;
+  background: #3b82f6;
+}
+
+/* 播放页顶端「刷新片源」：和画中画并排靠右，刷新中图标转圈 */
+.player-top .player-refresh-btn {
+  margin-left: auto;
+}
+
+.player-top .player-refresh-btn + .player-mini-btn {
+  margin-left: 0;
+}
+
+.player-refresh-btn.refreshing svg {
+  animation: spin 0.9s linear infinite;
+}
+
+.player-refresh-btn:disabled {
+  opacity: 0.85;
+  cursor: default;
+}
+
+/*
+ * 缓冲/卡顿但视频没有被用户暂停时，左下角播放控制保持「正在播放」的暂停条，
+ * 不要把图标切成播放三角，避免用户误以为误触了暂停。
+ */
+.art-video-player.mx-buffering .art-control-playAndPause .art-icon-play {
+  display: none !important;
+}
+
+.art-video-player.mx-buffering .art-control-playAndPause .art-icon-pause {
+  display: flex !important;
+}
+
+/* 播放区手势 HUD：放到画面下方的小条，只显示文字 + 半透明黑底，不占画面 */
+.player-gesture-hud {
+  position: absolute;
+  left: 50%;
+  bottom: calc(78px + max(var(--inset-bottom), var(--nav-inset-bottom, 0px)));
+  transform: translateX(-50%);
+  z-index: 62;
+  pointer-events: none;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 7px;
+  min-width: 0;
+  max-width: calc(100vw - 24px);
+  padding: 5px 10px;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.62);
+  border: 0;
+  box-shadow: none;
+  color: #fff;
+  text-align: center;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  animation: fade-in 120ms ease;
+}
+
+.player-gesture-hud .pgh-label {
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.78);
+}
+
+.player-gesture-hud .pgh-main {
+  font-size: 14px;
+  line-height: 1.1;
+  font-weight: 700;
+  letter-spacing: 0.2px;
+}
+
+.player-gesture-hud .pgh-sub {
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.65);
+}
+
+.player-gesture-hud.pgh-speed .pgh-main {
+  color: var(--accent);
+}
+
+/* 播放页顶部「后台播放」小按钮：单击开关，双击退后台 */
+.bg-play-btn {
+  margin-left: auto;
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.28);
+  color: rgba(255, 255, 255, 0.78);
+  font-size: 11.5px;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  transition: background 160ms var(--ease), border-color 160ms var(--ease), color 160ms var(--ease);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .bg-play-btn:hover {
+    color: #fff;
+    background: rgba(255, 255, 255, 0.14);
+  }
+}
+
+.bg-play-btn.on {
+  color: #fff;
+  border-color: transparent;
+  background: #3b82f6;
+  box-shadow: 0 2px 10px rgba(59, 130, 246, 0.35);
 }
 
 .pt-name {
@@ -1827,8 +2183,10 @@ a.section-more:hover {
   cursor: pointer;
 }
 
-.player-error .pe-retry:hover {
-  background: rgba(255, 255, 255, 0.22);
+@media (hover: hover) and (pointer: fine) {
+  .player-error .pe-retry:hover {
+    background: rgba(255, 255, 255, 0.22);
+  }
 }
 
 .player-error .pe-note {
@@ -1898,7 +2256,7 @@ a.section-more:hover {
 
 .drawer-mask {
   position: fixed;
-  inset: 0;
+  top: 0; right: 0; bottom: 0; left: 0;
   background: rgba(0, 0, 0, 0.42);
   z-index: 65;
 }
@@ -1954,10 +2312,62 @@ a.section-more:hover {
   background: #000;
 }
 
+.live-stage-wrap {
+  position: relative;
+  background: #000;
+}
+
 .live-stage {
   width: 100%;
   aspect-ratio: 16 / 9;
   max-height: 56vh;
+}
+
+.live-overlay {
+  position: absolute;
+  top: 0; right: 0; bottom: 0; left: 0;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 16px;
+  text-align: center;
+  color: #f1f4f8;
+  background: rgba(7, 9, 13, 0.28);
+  pointer-events: none;
+  font-size: 13px;
+}
+
+.live-overlay.is-error {
+  background: rgba(7, 9, 13, 0.88);
+  pointer-events: auto;
+}
+
+.live-overlay strong {
+  font-size: 15px;
+}
+
+.live-overlay span {
+  color: var(--text-3);
+  max-width: 420px;
+  line-height: 1.55;
+}
+
+.live-overlay-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.live-overlay-loading {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  color: #dfe5ee !important;
 }
 
 .live-bar {
@@ -2031,9 +2441,11 @@ a.section-more:hover {
   text-align: left;
 }
 
-.live-group:hover {
-  background: rgba(255, 255, 255, 0.06);
-  color: var(--text);
+@media (hover: hover) and (pointer: fine) {
+  .live-group:hover {
+    background: rgba(255, 255, 255, 0.06);
+    color: var(--text);
+  }
 }
 
 .live-group.active {
@@ -2069,9 +2481,11 @@ a.section-more:hover {
   white-space: nowrap;
 }
 
-.live-channel:hover {
-  background: rgba(255, 255, 255, 0.08);
-  color: var(--text);
+@media (hover: hover) and (pointer: fine) {
+  .live-channel:hover {
+    background: rgba(255, 255, 255, 0.08);
+    color: var(--text);
+  }
 }
 
 .live-channel.active {
@@ -2152,7 +2566,9 @@ a.section-more:hover {
 }
 
 .switch.on {
-  background: var(--accent);
+  /* 点亮态底色压暗一档：浅色主题色或白底图上，白色滑块才不会和轨道糊在一起 */
+  background: color-mix(in srgb, var(--accent) 42%, #080a0d);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
 }
 
 .switch.on span {
@@ -2334,8 +2750,10 @@ a.section-more:hover {
   content: '▾ ';
 }
 
-.db-manual > summary:hover {
-  color: var(--text);
+@media (hover: hover) and (pointer: fine) {
+  .db-manual > summary:hover {
+    color: var(--text);
+  }
 }
 
 .db-manual .kv {
@@ -2351,6 +2769,12 @@ a.section-more:hover {
  */
 .ip-panes {
   position: relative;
+  /*
+   * 隐身的另一块厂牌是绝对定位的：不裁一下，它的高度照样算进外层滚动范围，
+   * 于是滚过当前厂牌最后一张卡之后还能再滑一大截什么都看不见的空白。
+   * 用 clip 而不是 hidden —— clip 不建滚动容器，里面那条吸顶工具条照样吸得住。
+   */
+  overflow: clip;
 }
 
 .ip-pane {
@@ -2430,9 +2854,11 @@ a.section-more:hover {
   font-variant-numeric: tabular-nums;
 }
 
-.ip-chip:hover {
-  background: rgba(255, 255, 255, 0.08);
-  color: var(--text);
+@media (hover: hover) and (pointer: fine) {
+  .ip-chip:hover {
+    background: rgba(255, 255, 255, 0.08);
+    color: var(--text);
+  }
 }
 
 .ip-chip.on {
@@ -2487,7 +2913,7 @@ a.section-more:hover {
 /* Poster 自己带 2/3 的宽高比，这里把内层铺满，交给父级定高 */
 .ip-fam-poster > .poster {
   position: absolute;
-  inset: 0;
+  top: 0; right: 0; bottom: 0; left: 0;
   width: 100%;
   height: 100%;
   aspect-ratio: auto;
@@ -2499,13 +2925,17 @@ a.section-more:hover {
   transition: transform 320ms var(--ease);
 }
 
-.ip-fam:hover .ip-fam-poster {
-  transform: translateY(-3px);
-  box-shadow: 0 10px 22px rgba(0, 0, 0, 0.45);
+@media (hover: hover) and (pointer: fine) {
+  .ip-fam:hover .ip-fam-poster {
+    transform: translateY(-3px);
+    box-shadow: 0 10px 22px rgba(0, 0, 0, 0.45);
+  }
 }
 
-.ip-fam:hover .ip-fam-poster img {
-  transform: scale(1.04);
+@media (hover: hover) and (pointer: fine) {
+  .ip-fam:hover .ip-fam-poster img {
+    transform: scale(1.04);
+  }
 }
 
 .ip-fam-n {
@@ -2536,8 +2966,10 @@ a.section-more:hover {
   transition: color 140ms var(--ease);
 }
 
-.ip-fam:hover .ip-fam-name {
-  color: var(--text);
+@media (hover: hover) and (pointer: fine) {
+  .ip-fam:hover .ip-fam-name {
+    color: var(--text);
+  }
 }
 
 .ip-group-head {
@@ -2560,9 +2992,11 @@ a.section-more:hover {
   transition: all 140ms var(--ease);
 }
 
-.ip-back:hover {
-  background: rgba(255, 255, 255, 0.08);
-  color: var(--text);
+@media (hover: hover) and (pointer: fine) {
+  .ip-back:hover {
+    background: rgba(255, 255, 255, 0.08);
+    color: var(--text);
+  }
 }
 
 .ip-row-head {
@@ -2625,9 +3059,11 @@ a.section-more:hover {
   text-underline-offset: 3px;
 }
 
-.link-btn:hover {
-  color: #a6c9ff;
-  text-decoration-color: currentColor;
+@media (hover: hover) and (pointer: fine) {
+  .link-btn:hover {
+    color: #a6c9ff;
+    text-decoration-color: currentColor;
+  }
 }
 
 /* ------------------------------------------------------------- 骨架 / 提示 */
@@ -2648,7 +3084,7 @@ a.section-more:hover {
 .skeleton::after {
   content: '';
   position: absolute;
-  inset: 0;
+  top: 0; right: 0; bottom: 0; left: 0;
   transform: translateX(-100%);
   background: linear-gradient(
     90deg,
@@ -2713,17 +3149,146 @@ a.section-more:hover {
   transition: background 120ms var(--ease), color 120ms var(--ease);
 }
 
-.ctx-item:hover {
-  background: rgba(255, 255, 255, 0.08);
+@media (hover: hover) and (pointer: fine) {
+  .ctx-item:hover {
+    background: rgba(255, 255, 255, 0.08);
+  }
 }
 
 .ctx-item.danger {
   color: #ff8f86;
 }
 
-.ctx-item.danger:hover {
-  background: rgba(220, 38, 38, 0.2);
-  color: #ffb4ad;
+@media (hover: hover) and (pointer: fine) {
+  .ctx-item.danger:hover {
+    background: rgba(220, 38, 38, 0.2);
+    color: #ffb4ad;
+  }
+}
+
+/* ---------------------------------------------- 长按卡片：豆瓣标记小弹窗 */
+.dcm-mask {
+  position: fixed;
+  top: 0; right: 0; bottom: 0; left: 0;
+  z-index: 299;
+  background: transparent;
+  touch-action: none;
+}
+
+.ctx-menu.dcm-menu {
+  z-index: 300;
+  padding: 8px 6px 6px;
+  -webkit-touch-callout: none;
+  user-select: none;
+}
+
+.dcm-title {
+  padding: 2px 8px 7px;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ctx-item.dcm-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 8px;
+  font-size: 13.5px;
+}
+
+.ctx-item.dcm-item:active {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.ctx-item.dcm-item:disabled {
+  opacity: 0.6;
+}
+
+.ctx-item.dcm-item.active {
+  color: #dbeafe;
+  background: var(--accent-dim);
+}
+
+.dcm-dot {
+  width: 13px;
+  height: 13px;
+  flex: 0 0 13px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(255, 255, 255, 0.28);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 9px;
+  line-height: 1;
+  color: #fff;
+}
+
+.dcm-item.active .dcm-dot {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+.dcm-spin {
+  margin-left: auto;
+  width: 11px;
+  height: 11px;
+}
+
+.dcm-note {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 8px 2px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--text-3);
+  white-space: normal;
+}
+
+.dcm-note.is-error {
+  color: #ff9d94;
+}
+
+.ctx-item.dcm-login {
+  padding: 10px 8px;
+  color: #bfdbfe;
+  font-size: 13px;
+  line-height: 1.45;
+  white-space: normal;
+}
+
+.dcm-extras {
+  margin-top: 5px;
+  padding-top: 5px;
+  border-top: 1px solid var(--line);
+}
+
+.dcm-extras .ctx-item {
+  padding: 8px;
+  font-size: 13px;
+}
+
+/* 长按弹菜单的卡片：关掉 WebView 自带的图片/链接长按菜单与文字选择 */
+.vod-card,
+.result-card,
+.disc-mini,
+.disc-row,
+.disc-rank-row,
+.continue-card,
+.cw-row,
+.follow-poster,
+.follow-name,
+.today-hero,
+.today-resume-card,
+.db-card,
+.privacy-row {
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
 }
 
 .err-boundary {
@@ -2800,7 +3365,7 @@ a.section-more:hover {
 /* ------------------------------------------------------------------ 更新 */
 .upd-mask {
   position: fixed;
-  inset: 0;
+  top: 0; right: 0; bottom: 0; left: 0;
   z-index: 80;
   background: rgba(0, 0, 0, 0.55);
   backdrop-filter: blur(3px);
@@ -2847,9 +3412,11 @@ a.section-more:hover {
   cursor: pointer;
 }
 
-.upd-x:hover {
-  background: rgba(255, 255, 255, 0.06);
-  color: var(--text);
+@media (hover: hover) and (pointer: fine) {
+  .upd-x:hover {
+    background: rgba(255, 255, 255, 0.06);
+    color: var(--text);
+  }
 }
 
 .upd-body {
@@ -2885,9 +3452,43 @@ a.section-more:hover {
   border-radius: var(--radius);
   color: var(--text-2);
   font: 12.5px/1.7 var(--font);
-  white-space: pre-wrap;
+  white-space: normal;
   word-break: break-word;
   user-select: text;
+}
+
+.upd-notes h4 {
+  margin: 0 0 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-1);
+}
+
+.upd-notes h4:not(:first-child) {
+  margin-top: 12px;
+}
+
+.upd-notes p {
+  margin: 0 0 8px;
+}
+
+.upd-notes p:last-child,
+.upd-notes ul:last-child {
+  margin-bottom: 0;
+}
+
+.upd-notes ul {
+  margin: 0 0 8px;
+  padding-left: 18px;
+}
+
+.upd-notes li {
+  margin-bottom: 4px;
+}
+
+.upd-notes strong {
+  color: var(--text-1);
+  font-weight: 600;
 }
 
 .upd-progress {
@@ -2925,7 +3526,7 @@ a.section-more:hover {
 /* 关闭确认：跟软件同一套深色风格 */
 .confirm-mask {
   position: fixed;
-  inset: 0;
+  top: 0; right: 0; bottom: 0; left: 0;
   z-index: 260;
   display: flex;
   align-items: center;
@@ -3065,9 +3666,11 @@ a.section-more:hover {
   transition: background 0.16s var(--ease), color 0.16s var(--ease), border-color 0.16s var(--ease);
 }
 
-.chip:hover {
-  background: rgba(255, 255, 255, 0.09);
-  color: var(--text);
+@media (hover: hover) and (pointer: fine) {
+  .chip:hover {
+    background: rgba(255, 255, 255, 0.09);
+    color: var(--text);
+  }
 }
 
 .chip.active {
@@ -3178,9 +3781,11 @@ a.section-more:hover {
   transition: border-color 160ms var(--ease), background 160ms var(--ease);
 }
 
-.rt-item:hover {
-  border-color: var(--line-2);
-  background: rgba(255, 255, 255, 0.06);
+@media (hover: hover) and (pointer: fine) {
+  .rt-item:hover {
+    border-color: var(--line-2);
+    background: rgba(255, 255, 255, 0.06);
+  }
 }
 
 .rt-item .rt-score {
@@ -3275,7 +3880,7 @@ a.section-more:hover {
 
 .cast-avatar img {
   position: absolute;
-  inset: 0;
+  top: 0; right: 0; bottom: 0; left: 0;
   width: 100%;
   height: 100%;
   object-fit: cover;
@@ -3337,7 +3942,7 @@ a.section-more:hover {
 
 .comment-avatar img {
   position: absolute;
-  inset: 0;
+  top: 0; right: 0; bottom: 0; left: 0;
   width: 100%;
   height: 100%;
   object-fit: cover;
@@ -3443,8 +4048,10 @@ a.section-more:hover {
   transition: background 140ms var(--ease);
 }
 
-.cw-row:hover {
-  background: rgba(255, 255, 255, 0.04);
+@media (hover: hover) and (pointer: fine) {
+  .cw-row:hover {
+    background: rgba(255, 255, 255, 0.04);
+  }
 }
 
 .cw-c1 {
@@ -3527,10 +4134,12 @@ a.section-more:hover {
   transition: color 150ms var(--ease), transform 150ms var(--ease);
 }
 
-.player-back:hover {
-  background: transparent;
-  color: #fff;
-  transform: translateX(-2px);
+@media (hover: hover) and (pointer: fine) {
+  .player-back:hover {
+    background: transparent;
+    color: #fff;
+    transform: translateX(-2px);
+  }
 }
 
 /* 弹幕设置面板：二级菜单 + 卡片 + 带刻度滑杆 */
@@ -3573,9 +4182,11 @@ a.section-more:hover {
   color: var(--text-3);
 }
 
-.dmx-close:hover {
-  background: rgba(255, 255, 255, 0.1);
-  color: var(--text);
+@media (hover: hover) and (pointer: fine) {
+  .dmx-close:hover {
+    background: rgba(255, 255, 255, 0.1);
+    color: var(--text);
+  }
 }
 
 .dmx-tabs {
@@ -3595,8 +4206,10 @@ a.section-more:hover {
   transition: background 150ms var(--ease), color 150ms var(--ease);
 }
 
-.dmx-tabs > button:hover {
-  color: var(--text-2);
+@media (hover: hover) and (pointer: fine) {
+  .dmx-tabs > button:hover {
+    color: var(--text-2);
+  }
 }
 
 .dmx-tabs > button.on {
@@ -3654,7 +4267,7 @@ a.section-more:hover {
 /* 刻度点：压在滑杆轨道下方一点，别被填充条盖住 */
 .dmx-ticks {
   position: absolute;
-  inset: 0;
+  top: 0; right: 0; bottom: 0; left: 0;
   background-image: radial-gradient(circle, rgba(255, 255, 255, 0.42) 1.1px, transparent 1.3px);
   background-size: 13px 6px;
   background-position: 0 calc(50% + 5px);
@@ -3731,9 +4344,11 @@ a.section-more:hover {
   transition: color 150ms var(--ease), border-color 150ms var(--ease);
 }
 
-.dmx-find:hover {
-  color: var(--accent);
-  border-color: var(--accent-line);
+@media (hover: hover) and (pointer: fine) {
+  .dmx-find:hover {
+    color: var(--accent);
+    border-color: var(--accent-line);
+  }
 }
 
 .toggle {
@@ -3792,8 +4407,10 @@ a.section-more:hover {
   transition: transform 160ms var(--ease);
 }
 
-.db-card:hover {
-  transform: translateY(-3px);
+@media (hover: hover) and (pointer: fine) {
+  .db-card:hover {
+    transform: translateY(-3px);
+  }
 }
 
 .db-poster {
@@ -3815,7 +4432,7 @@ a.section-more:hover {
 
 .db-noimg {
   position: absolute;
-  inset: 0;
+  top: 0; right: 0; bottom: 0; left: 0;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -3851,7 +4468,7 @@ a.section-more:hover {
 
 .db-busy {
   position: absolute;
-  inset: 0;
+  top: 0; right: 0; bottom: 0; left: 0;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -3984,7 +4601,7 @@ a.section-more:hover {
 /* -------------------------------------------- 播放页：起播中浮层（原纯黑屏位） */
 .stage-load {
   position: absolute;
-  inset: 0;
+  top: 0; right: 0; bottom: 0; left: 0;
   z-index: 45;
   display: flex;
   align-items: center;
@@ -4080,9 +4697,11 @@ a.section-more:hover {
   transition: background 140ms var(--ease), border-color 140ms var(--ease);
 }
 
-.sl-item:hover {
-  background: rgba(123, 167, 255, 0.16);
-  border-color: rgba(123, 167, 255, 0.42);
+@media (hover: hover) and (pointer: fine) {
+  .sl-item:hover {
+    background: rgba(123, 167, 255, 0.16);
+    border-color: rgba(123, 167, 255, 0.42);
+  }
 }
 
 .sl-item-name {
@@ -4107,7 +4726,7 @@ a.section-more:hover {
 /* 豆瓣海报：首字垫底，图到了盖上去；加载失败就只留首字 */
 .db-poster img {
   position: absolute;
-  inset: 0;
+  top: 0; right: 0; bottom: 0; left: 0;
 }
 
 /* 列宽一律按 1fr 走，长标题不能把整列撑宽 */
@@ -4151,25 +4770,8 @@ a.section-more:hover {
   }
 }
 
-/* ------------------------------------------------- WebView 老内核兼容垫片
- * aspect-ratio 是 Chrome 88 才有的属性。电视盒子上的 WebView 往往更老
- * （本机电视实测 WebView 83），不支持时容器高度会塌成 0，表现就是
- * 「有片名、没海报」。这里只在引擎不支持时生效，用 padding-top 百分比
- * 把 2:3 / 16:9 撑出来；图片和占位都是 absolute inset:0，不受影响。
- */
-@supports not (aspect-ratio: 2 / 3) {
-  .poster,
-  .continue-poster,
-  .sk-poster,
-  .cw-poster,
-  .db-poster {
-    aspect-ratio: auto;
-    height: 0;
-    padding-top: 150%;
-  }
-  .live-stage {
-    aspect-ratio: auto;
-    height: 0;
-    padding-top: 56.25%;
-  }
+
+/* 开关滑块加一点投影，深色骨架 + 内描边下轮廓更清楚 */
+.switch span {
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.38);
 }

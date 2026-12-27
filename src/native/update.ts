@@ -1,4 +1,5 @@
-import type { UpdateInfo } from '@shared/types'
+import type { ReleaseItem, UpdateInfo } from '@shared/types'
+import { httpJson } from './http'
 
 /**
  * 从 GitHub 查最新版本（公开仓库，匿名 API 即可，60 次/小时够用）。
@@ -10,37 +11,12 @@ import type { UpdateInfo } from '@shared/types'
  *
  * 安卓没有应用内下载安装（平板装 APK 交给系统），所以这里只负责「有没有新版本」。
  */
-const REPO = 'sunmanxu/MovieSMX-Android-HD'
+const REPO = 'sunmanxu/MovieSMX-Android'
 const API = `https://api.github.com/repos/${REPO}`
 export const RELEASES_URL = `https://github.com/${REPO}/releases/latest`
 
-export interface ApkSource {
-  name: string
-  url: string
-}
-
-/**
- * 安装包的多条下载线路，按实测可用性排序。
- *
- * GitHub 直连在国内不走代理时经常只有几十 KB/s，58MB 的包要下半小时。
- * 这里挂几个公共加速前缀，下载时按顺序试，速度起不来就自动换下一条。
- * 镜像只做转发，包本身还是 GitHub 上那个；下完原生层会校验 zip 头，防止镜像回错误页。
- *
- * 2026-12 实测：gh-proxy.com 可用；ghproxy.net / ghfast.top / moeyy 在这条网络下超时，
- * 留在列表里当兜底，不通就由换线逻辑跳过。
- */
-const MIRRORS: { name: string; prefix: string }[] = [
-  { name: 'GitHub 直连', prefix: '' },
-  { name: 'gh-proxy.com', prefix: 'https://gh-proxy.com/' },
-  { name: 'ghproxy.net', prefix: 'https://ghproxy.net/' },
-  { name: 'ghfast.top', prefix: 'https://ghfast.top/' },
-  { name: 'moeyy 镜像', prefix: 'https://github.moeyy.xyz/' }
-]
-
-export function apkSources(url?: string): ApkSource[] {
-  if (!url) return []
-  return MIRRORS.map((m) => ({ name: m.name, url: m.prefix ? m.prefix + url : url }))
-}
+/** 差分包最多占完整包的 55%，再大就直接下完整包，别为了差几分钱多一套合成风险 */
+export const PATCH_MAX_RATIO = 0.55
 
 /** 版本号转数字数组：v1.2.3 → [1,2,3] */
 function parseVer(v: string): number[] {
@@ -92,6 +68,33 @@ interface GhTag {
   name?: string
 }
 
+/** 全部历史版本（维护诊断页用） */
+export async function listReleases(): Promise<ReleaseItem[]> {
+  try {
+    const list = await httpJson<any[]>(`${API}/releases?per_page=30`, {
+      timeout: 12000,
+      headers: { Accept: 'application/vnd.github+json' }
+    })
+    if (!Array.isArray(list)) return []
+    return list.map((r) => {
+      const assets: any[] = Array.isArray(r.assets) ? r.assets : []
+      const apk = assets.find((a) => /\.apk$/i.test(String(a.name ?? '')))
+      return {
+        tag: String(r.tag_name ?? ''),
+        name: String(r.name ?? r.tag_name ?? ''),
+        publishedAt: String(r.published_at ?? ''),
+        notes: String(r.body ?? ''),
+        url: String(r.html_url ?? ''),
+        apkName: apk?.name,
+        apkUrl: apk?.browser_download_url,
+        size: Number(apk?.size ?? 0) || undefined
+      }
+    })
+  } catch {
+    return []
+  }
+}
+
 export async function checkUpdate(current: string): Promise<UpdateInfo> {
   const cur = String(current || '0.1.0').replace(/^v/i, '')
 
@@ -99,7 +102,17 @@ export async function checkUpdate(current: string): Promise<UpdateInfo> {
   const r = rel.data as GhRelease | null
   if (r && r.tag_name) {
     const latest = String(r.tag_name).replace(/^v/i, '')
-    const asset = (r.assets ?? []).find((a) => /\.apk$/i.test(String(a.name ?? '')))
+    const assets = r.assets ?? []
+    const asset = assets.find((a) => /\.apk$/i.test(String(a.name ?? '')))
+    const patchName = `MovieSMX-Android-v${cur}-to-v${latest}.patch`.toLowerCase()
+    const patch = assets.find((a) => String(a.name ?? '').toLowerCase() === patchName)
+    const fullSize = Number(asset?.size ?? 0) || 0
+    const patchSize = Number(patch?.size ?? 0) || 0
+    const usePatch =
+      !!patch?.browser_download_url &&
+      patchSize > 0 &&
+      fullSize > 0 &&
+      patchSize < fullSize * PATCH_MAX_RATIO
     return {
       ok: true,
       current: cur,
@@ -109,7 +122,10 @@ export async function checkUpdate(current: string): Promise<UpdateInfo> {
       publishedAt: r.published_at ?? '',
       assetName: asset?.name,
       assetUrl: asset?.browser_download_url,
-      size: asset?.size
+      size: asset?.size,
+      patchName: usePatch ? patch?.name : undefined,
+      patchUrl: usePatch ? patch?.browser_download_url : undefined,
+      patchSize: usePatch ? patchSize : undefined
     }
   }
 

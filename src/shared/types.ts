@@ -8,6 +8,24 @@ export interface Site {
   /** 接口地址，例：https://xx.com/api.php/provide/vod/ */
   api: string
   enabled: boolean
+  /** 站点类型：不填或 cms = 苹果 CMS JSON/XML 接口；bili = B站适配；m3u = 点播 M3U；catvod/drpy/xbpq = JS 脚本源；catpaw = 猫源服务包；jar = TVBox Java Spider；html = 网页规则站；python = Python 规则源（TV 无运行时，自动禁用） */
+  kind?: 'cms' | 'bili' | 'm3u' | 'catvod' | 'drpy' | 'xbpq' | 'catpaw' | 'jar' | 'html' | 'python'
+  /** 第三方站点扩展参数（TVBox 的 ext 原样存成 JSON 字符串） */
+  ext?: string
+  /** 订阅解析时识别为不可用/不支持的站点，保留记录用于展示「跳过 N」和原因 */
+  disabledReason?: string
+  /** 网页规则站的 TVBox rules 原始 JSON 字符串 */
+  rules?: string
+  /** 来源订阅配置地址（相对路径 jar / html 规则解析基准） */
+  configUrl?: string
+  /** Java Spider 根 spider /站点 spider 类名 */
+  spider?: string
+  /** Java Spider 站点 jar 地址 */
+  jar?: string
+  /** Java Spider 在订阅里的站点 key（对应 csp_ 后面的名字） */
+  runtimeKey?: string
+  /** 网页规则站请求头 JSON 字符串 */
+  header?: string
   /** 上次同步时间 */
   syncedAt?: number
 }
@@ -23,6 +41,8 @@ export interface Subscription {
   live: { name: string; url: string }[]
   syncedAt?: number
   error?: string
+  /** 订阅来源类型：config / single / m3u / catpaw / js */
+  sourceType?: string
 }
 
 /** 站点返回的一条影片 */
@@ -45,6 +65,8 @@ export interface Vod {
   content: string
   score: string
   typeName: string
+  /** 采集站 vod_class 分类/类型拼接串（筛选按它匹配题材） */
+  classes?: string
 }
 
 export interface Episode {
@@ -68,6 +90,29 @@ export interface Credit {
   name: string
   avatar?: string
   role?: string
+  /** 豆瓣影人 ID（点开看演员详情与作品） */
+  id?: string
+  latin?: string
+}
+
+export interface ActorWork {
+  id: string
+  title: string
+  year: string
+  rating: number
+  count: number
+  pic: string
+  roles: string[]
+  url: string
+}
+
+export interface ActorInfo {
+  id: string
+  name: string
+  latin: string
+  avatar: string
+  info: [string, string][]
+  works: ActorWork[]
 }
 
 export interface DoubanMeta {
@@ -125,6 +170,8 @@ export interface DoubanComment {
   text: string
   votes: number
   at: string
+  /** 来源平台：豆瓣 / 猫眼 */
+  source?: string
 }
 
 /** 同名影片在各站点的分布，用于「换片源」 */
@@ -142,6 +189,8 @@ export interface HistoryItem {
   vodId: string
   name: string
   pic: string
+  /** 采集站类型名，首页继续播放按电影 / 电视剧分栏用 */
+  typeName?: string
   lineIndex: number
   epIndex: number
   epName: string
@@ -168,6 +217,36 @@ export interface FavoriteItem {
   remarks: string
   score: string
   addedAt: number
+}
+
+/** 追剧条目：记录加入时的集数基线，之后只比较“变多了没有” */
+export interface FollowItem {
+  siteId: string
+  siteName: string
+  vodId: string
+  name: string
+  pic: string
+  /** 加入追剧时站点的接口地址，原生后台检查直接用它，不依赖订阅解析 */
+  api?: string
+  remarks: string
+  typeName: string
+  addedAt: number
+  /** 最近一次检查到的最新集数（加入时以当前集数为基线） */
+  latestCount: number
+  /** 已看到第几集（手动“标记已看”或播放历史推进） */
+  seenCount: number
+  /** 已确认看到/知道的最新集数；latestCount > readCount 即“有更新”红点 */
+  readCount: number
+  /** 已经发过系统通知的集数，用于避免同一集重复提醒 */
+  notifiedCount: number
+  lastRemarks: string
+  lastCheckAt: number
+  /** 最近一次发现新增的时间 */
+  updatedAt?: number
+  /** 最近一次检查失败原因（源站抽风时不清空已知集数，只标记） */
+  error?: string
+  /** 暂停该剧的更新提醒（仍保留在列表里） */
+  muted?: boolean
 }
 
 export interface LiveChannel {
@@ -208,6 +287,8 @@ export interface DanmakuItem {  /** 视频里的出现时间（秒） */
   color: string
   /** 1 滚动 4 底部 5 顶部 */
   mode: number
+  /** 这条弹幕的来源标识（bilibili / dandan / local…），融合时去重也保留来源 */
+  src?: string
 }
 
 export interface DanmakuResult {
@@ -232,11 +313,16 @@ export interface DanmakuHit {
   /** 电影 / 电视剧 / 动漫… */
   typeDescription?: string
   episodeCount?: number
-  /** tencent / youku / bilibili… */
+  /** tencent / youku / bilibili / dandan… */
   source?: string
+  /** 候选来自哪套接口：本地多平台聚合 or 弹弹 play（两者 ID 体系不同，不能混用） */
+  provider?: 'local' | 'dandan'
 }
 
-/** 豆瓣「看过 / 想看」里的一条 */
+/** 豆瓣观影状态：想看的原始值是 mark，在看是 doing，看过是 done */
+export type DoubanStatus = 'doing' | 'mark' | 'done'
+
+/** 豆瓣「看过 / 想看 / 在看」里的一条 */
 export interface DoubanInterest {
   /** 豆瓣条目 id */
   id: string
@@ -249,6 +335,8 @@ export interface DoubanInterest {
   myRating: number
   /** 豆瓣条目地址 */
   url: string
+  /** 当前账号对这条的标记 */
+  status?: DoubanStatus
   createTime?: string
 }
 
@@ -257,21 +345,222 @@ export interface DoubanInterestPage {
   total: number
   items: DoubanInterest[]
   error?: string
+  /** 豆瓣 Cookie 失效或没登录 */
+  needLogin?: boolean
+}
+
+export interface DoubanStatusResult {
+  ok: boolean
+  status: DoubanStatus | 'none'
+  error?: string
+  needLogin?: boolean
+}
+
+/** 卡片长按豆瓣标记用：有豆瓣 id 就直接用，没有时按片名 + 年份匹配 */
+export interface DoubanCardRef {
+  name: string
+  year?: string
+  sub?: string
+  doubanId?: string
+}
+
+export interface DoubanCardStatusResult extends DoubanStatusResult {
+  /** 解析到的豆瓣条目 ID，找不到时为空 */
+  id?: string
+}
+
+/* --------------------------------------------------- 新增：本地/下载/同步/隐私/NAS/AI */
+
+export type DownloadStatus = 'queued' | 'running' | 'done' | 'error' | 'paused'
+
+export interface DownloadTask {
+  id: string
+  siteId: string
+  siteName: string
+  vodId: string
+  name: string
+  pic: string
+  lineIndex: number
+  epIndex: number
+  epName: string
+  /** 解析后的直链（m3u8 或 mp4） */
+  sourceUrl?: string
+  referer?: string
+  /** m3u8 离线缓存标记 */
+  hls?: boolean
+  status: DownloadStatus
+  /** 0-1 */
+  progress: number
+  doneBytes: number
+  totalBytes: number
+  /** 字节/秒 */
+  speed: number
+  /** 离线文件绝对路径（file:// 或本地路径） */
+  fileUri?: string
+  error?: string
+  createdAt: number
+  updatedAt: number
+  /** 队列排序位（越小越先下） */
+  queuePos?: number
+}
+
+export interface LocalVideoItem {
+  id: string
+  uri: string
+  name: string
+  size: number
+  mime: string
+  addedAt: number
+  /** 看到第几秒 */
+  position: number
+  duration: number
+  /** 刮削信息（按文件名自动识别，可缺省） */
+  scrapedTitle?: string
+  year?: string
+  poster?: string
+  overview?: string
+  rating?: string
+  season?: number
+  episode?: number
+}
+
+export interface BackupPayload {
+  app: 'MovieSMX-Android-融合版'
+  version: string
+  at: number
+  settings: AppSettings
+  subs: Subscription[]
+  library: { history: HistoryItem[]; favorites: FavoriteItem[] }
+  follows: FollowItem[]
+  localVideos?: LocalVideoItem[]
+  downloads?: DownloadTask[]
+  privacy?: unknown
+  danmakuPicks?: Record<string, { animeId: number; animeTitle: string; at: number; provider?: 'local' | 'dandan' }>
+}
+
+export interface SiteHealth {
+  id: string
+  name: string
+  siteName: string
+  api: string
+  ok: boolean
+  ms: number
+  error?: string
+  /** 站点类型：cms / jar / html / ... */
+  kind?: string
+  /** 运行时状态描述（含 Java Spider / 网页规则解析等） */
+  runtime?: string
+}
+
+export interface RuntimeProbe {
+  java: { ok: boolean; backend?: string; error?: string }
+  python: { ok: boolean; error?: string }
+  js: { ok: boolean; error?: string }
+}
+
+export interface ReleaseItem {
+  tag: string
+  name: string
+  publishedAt: string
+  notes: string
+  url: string
+  apkName?: string
+  apkUrl?: string
+  size?: number
+}
+
+export interface NasEntry {
+  name: string
+  path: string
+  isDir: boolean
+  size?: number
+  /** 可直接喂给播放器的地址（Jellyfin/Plex/WebDAV） */
+  playUrl?: string
+  /** 剧集/子项 */
+  children?: NasEntry[]
+}
+
+export interface AiChatMessage {
+  role: 'system' | 'user' | 'assistant'
+  content: string
+  /** 本地附加：推荐匹配到的片源 */
+  picks?: ({ title: string; year?: string; reason?: string } & Partial<Vod>)[]
+}
+
+export interface PrivacyStatus {
+  configured: boolean
+  unlocked: boolean
+  privateMode: boolean
+  privateFavorites: number
+  privateHistory: number
+  hiddenSubs: number
 }
 
 export interface AppSettings {
   /** 播放器主色 */
   accent: string
+  /* ---------------- 主题 / 背景（对齐 PC 版 LookPanel） ---------------- */
+  /** 背景色预设 id：midnight / black / slate / navy / custom */
+  bgPreset?: string
+  /** 自定义背景色 #rrggbb（bgPreset=custom 时生效） */
+  bgColor?: string
+  /** 用户自行添加并保存的背景色球，最多 5 个 */
+  customBgColors?: string[]
+  /** 用户自行添加并保存的主题色球，最多 5 个 */
+  customAccentColors?: string[]
+  /** 内置底图 id，空串表示不用底图 */
+  bgImage?: string
+  /** 自定义底图（压缩后的 data URL） */
+  customBg?: string
+  /** 是否启用自定义底图（可关闭而不清除） */
+  customBgOn?: boolean
+  /** 底图显示强度 0-100 */
+  bgStrength?: number
+  /** 底图模糊 0-30 */
+  bgBlur?: number
+  /** 全局亮度 0-100，默认 50 */
+  brightness?: number
+  /** 全局对比度 -100~100，默认 0 */
+  contrast?: number
+  /** 文字亮度 0-100，默认 50 */
+  textBrightness?: number
+  /** 纯黑模式 */
+  pureBlack?: boolean
+  /** 精简模式：关闭毛玻璃/渐变/阴影/动效并减少首页卡片，降低性能占用 */
+  liteMode?: boolean
+  /** 超级精简模式：首页只保留搜索栏和继续播放卡片，不显示任何推荐/片单卡片 */
+  ultraLite?: boolean
+  /* ---------------- 首页可配置 ---------------- */
+  homeHero?: boolean
+  homeCols?: number
+  homeShowIp?: boolean
+  homeShowSort?: boolean
+  homeShowPicks?: boolean
+  /* ---------------- 播放预检与缓冲 ---------------- */
+  preflight?: boolean
+  /** HLS 最大缓冲秒数 30/60/120 */
+  bufferSec?: number
+  /* ---------------- TMDB / AI / NAS ---------------- */
+  tmdbKey?: string
+  aiBase?: string
+  aiKey?: string
+  aiModel?: string
+  /* ---------------- 弹幕多源（最多 8 个，按优先级） ---------------- */
+  danmakuBases?: string[]
   /** 首页每个分区取多少条 */
   homeLimit: number
   /** 播放完自动下一集 */
   autoNext: boolean
+  /** 仅使用弹弹 play：打开后不请求本地多平台聚合，只走弹弹 play；关闭时两者融合 */
+  danmakuOnlyDandan?: boolean
   /** 显示弹幕 */
   danmaku: boolean
   /** 弹幕不透明度 0~1 */
   danmakuOpacity: number
-  /** 弹幕占画面高度比例 0.25~1（老存档可能是 'full'|'half'|'quarter'，读取时归一） */
+  /** 弹幕占画面高度比例 0.1~1（老存档可能是 'full'|'half'|'quarter'，读取时归一） */
   danmakuArea: number
+  /** 弹幕起始位置：弹幕层顶边距画面顶部的百分比（默认 8，横屏嫌靠下就调小） */
+  danmakuTop: number
   /** 弹幕字号 px（默认 25） */
   danmakuFontSize: number
   /** 弹幕行间距倍数（默认 1.6） */
@@ -282,12 +571,33 @@ export interface AppSettings {
   danmakuNoOverlap: boolean
   /** 豆瓣登录 Cookie（可选）：豆瓣对未登录 IP 一律 403 error 004，填了才抓得到评分 */
   doubanCookie?: string
+  /** 下载设置：仅 Wi-Fi 下载（默认关） */
+  downloadWifiOnly?: boolean
+  /** 下载设置：看完已下载剧集后自动清理缓存（默认关） */
+  autoCleanWatched?: boolean
+  /** 外挂字幕字号 px（默认 22） */
+  subtitleFontSize?: number
+  /** 外挂字幕时间偏移秒（正数表示字幕提前，默认 0） */
+  subtitleOffsetSec?: number
+  /** 解码模式：hw 硬解（默认）/ sw 兼容软解管线 */
+  decodeMode?: 'hw' | 'sw'
+  /** 弹幕关键词屏蔽（逗号或换行分隔） */
+  danmakuBlockKeywords?: string
+  /** 同屏弹幕最大条数（0 表示不限，默认 0） */
+  danmakuMaxOnScreen?: number
+  /** 屏蔽片头多少秒内的弹幕（0 表示不屏蔽，默认 0） */
+  danmakuBlockIntroSec?: number
+  /** 追剧更新后台提醒总开关（默认开） */
+  followNotify: boolean
+  /** 后台检查间隔（分钟），可选 15 / 30 / 60，默认 30 */
+  followInterval: number
 }
 
 export interface AppInfo {
   version: string
   userData: string
   platform: string
+  edition?: 'unified' | 'tv'
 }
 
 /** 解析出来的可播地址 */
@@ -320,6 +630,10 @@ export interface UpdateInfo {
   size?: number
   assetName?: string
   assetUrl?: string
+  /** 增量更新补丁（Release 里的 MovieSMX-Android-v旧-to-v新.patch） */
+  patchName?: string
+  patchUrl?: string
+  patchSize?: number
   error?: string
 }
 
@@ -389,3 +703,6 @@ export const IPC = {
   doubanInterests: 'douban:interests',
   openExternal: 'app:open-external'
 } as const
+
+
+

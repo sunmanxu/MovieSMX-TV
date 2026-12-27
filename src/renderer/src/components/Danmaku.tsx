@@ -1,15 +1,17 @@
 import { useEffect, useRef } from 'react'
 import type Artplayer from 'artplayer'
 import type { DanmakuItem } from '@shared/types'
-import { dmArea } from '@/lib/danmaku'
+import { dmArea, dmTopPct } from '@/lib/danmaku'
 
 interface Props {
   art: Artplayer | null
   items: DanmakuItem[]
   enabled: boolean
   opacity: number
-  /** 显示区域：占画面高度的比例，0.25~1 */
+  /** 显示区域：占画面高度的比例，0.1~1 */
   area: number
+  /** 起始位置：顶边离画面顶部的百分比（0~40） */
+  top?: number
   /** 字号 px */
   fontSize: number
   /** 行间距倍数 */
@@ -18,6 +20,8 @@ interface Props {
   speed: number
   /** 防重叠：一条轨道的上一条尾巴进了画面才接新的，不去糊成一坨 */
   noOverlap: boolean
+  /** 同屏最多多少条（0 = 不限） */
+  maxOnScreen?: number
 }
 
 interface Live {
@@ -52,10 +56,12 @@ export function Danmaku({
   enabled,
   opacity,
   area,
+  top = 8,
   fontSize,
   lineGap,
   speed,
-  noOverlap
+  noOverlap,
+  maxOnScreen = 0
 }: Props): JSX.Element {
   const layerRef = useRef<HTMLDivElement>(null)
   const ptrRef = useRef(0)
@@ -67,13 +73,13 @@ export function Danmaku({
     ptrRef.current = 0
     liveRef.current = []
     pendingRef.current = []
-    layerRef.current?.replaceChildren()
+    if (layerRef.current) layerRef.current.textContent = ''
   }, [items])
 
   useEffect(() => {
     const layer = layerRef.current
     if (!layer) return
-    layer.replaceChildren()
+    layer.textContent = ''
     liveRef.current = []
     pendingRef.current = []
     ptrRef.current = 0
@@ -89,7 +95,7 @@ export function Danmaku({
     let prevT = -1
 
     const clearAll = (): void => {
-      layer.replaceChildren()
+      layer.textContent = ''
       liveRef.current = []
       pendingRef.current = []
       laneUse.length = 0
@@ -106,8 +112,9 @@ export function Danmaku({
     const laneCount = (): number => {
       const h = availH()
       const n = Math.floor(h / laneH)
-      // 至少留 3 条，别让区域小的时候一屏只剩一条弹幕
-      return Math.max(3, n)
+      // 别硬塞：区域小（横屏 + 显示区域调到 10%）时就按实际能放几条来，
+      // 否则第 3 条轨道整条落在层外，被 overflow 裁掉，看着像丢弹幕
+      return Math.max(1, n)
     }
 
     /** 某条轨道上最靠右的那条弹幕的尾巴位置；空轨道返回 -Infinity */
@@ -149,6 +156,7 @@ export function Danmaku({
     }
 
     const spawn = (item: DanmakuItem): boolean => {
+      if (maxOnScreen > 0 && liveRef.current.length >= maxOnScreen) return false
       const el = document.createElement('span')
       el.className = 'dm-item'
       el.textContent = item.text
@@ -261,16 +269,21 @@ export function Danmaku({
       cancelAnimationFrame(raf)
       clearAll()
     }
-  }, [art, items, enabled, fontSize, lineGap, speed, noOverlap, area])
+  }, [art, items, enabled, fontSize, lineGap, speed, noOverlap, area, maxOnScreen])
 
   return (
     <div
       ref={layerRef}
       className="dm-layer"
-      style={{ opacity, height: `${dmArea(area) * 74}%` }}
+      style={{
+        opacity,
+        top: `${dmTopPct(top)}%`,
+        height: `${dmArea(area) * 74}%`
+      }}
       // 留个口子给排查用：on:条数 = 正在放，off:条数 = 没开或没取到
       data-dm={`${enabled ? 'on' : 'off'}:${items.length}`}
       aria-hidden
     />
   )
 }
+
