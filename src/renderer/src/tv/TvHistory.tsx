@@ -75,8 +75,9 @@ export function TvHistory(): JSX.Element {
                   ) : (
                     <span className="tv-card-fallback">{g.name.slice(0, 2)}</span>
                   )}
+                  <span className="tv-history-badge">继续观看</span>
                   <span className="tv-history-play">
-                    <Icon name="play" size={20} />
+                    <Icon name="play" size={26} />
                   </span>
                   {pct > 0 ? <span className="tv-card-progress"><i style={{ width: `${pct}%` }} /></span> : null}
                 </span>

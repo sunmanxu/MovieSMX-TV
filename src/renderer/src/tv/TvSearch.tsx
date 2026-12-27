@@ -810,7 +810,27 @@ export function TvSearch(): JSX.Element {
 
               {error ? <div className="tv-notice error">搜索失败：{error}</div> : null}
               {!loading && !filteredItems.length && !error ? (
-                <div className="tv-hint">没搜到，换个片名或拼音试试，或检查设置里的订阅源。</div>
+                <>
+                  <div className="tv-hint">没搜到，换个片名或拼音试试，或检查设置里的订阅源。</div>
+                  <div className="tv-explore-section-head tv-result-hot-head">
+                    <h2>换个片名试试</h2>
+                    <span>热门剧集与电影，遥控器确认即搜</span>
+                  </div>
+                  <div className="tv-hot-grid tv-result-hot">
+                    {HOT_PICKS.slice(0, 10).map((h, i) => (
+                      <button key={h.name} type="button" className="tv-hot-item" data-tv-focus onClick={() => submit(h.name)}>
+                        <span className="tv-hot-rank">{String(i + 1).padStart(2, '0')}</span>
+                        <span className="tv-hot-body">
+                          <b>{h.name}</b>
+                          <small>
+                            {h.year} · {h.kind}
+                          </small>
+                        </span>
+                        <Icon name="chevron-right" size={18} />
+                      </button>
+                    ))}
+                  </div>
+                </>
               ) : null}
 
               <div className="tv-poster-grid tv-result-grid">

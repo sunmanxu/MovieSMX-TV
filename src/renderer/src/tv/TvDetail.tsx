@@ -1,14 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useLocation, useNavigate, useParams } from 'react-router-dom'
 import type { FilmMeta, Vod, VodDetail } from '@shared/types'
 import { Icon } from '@/components/Icon'
 import { useStore } from '@/store'
 import { resolveStaticVod } from '@/components/VodCard'
 import { focusFirstTv } from './tvFocus'
-
-function metaText(v: Vod): string {
-  return [v.year, v.area, v.typeName, v.remarks].filter(Boolean).join(' · ')
-}
 
 export function TvDetail(): JSX.Element {
   const { siteId = '', vodId = '' } = useParams()
@@ -134,7 +130,16 @@ export function TvDetail(): JSX.Element {
   const title = detail?.name || seed?.name || '影片详情'
   const bg = backdrop || seed?.pic || detail?.pic || ''
   const rating = meta?.douban?.rating ?? 0
-  const sub = useMemo(() => (detail ? metaText(detail) : seed ? metaText(seed) : ''), [detail, seed])
+  const info = detail ?? seed ?? null
+  const tags = [info?.year, info?.area, info?.typeName, info?.remarks].filter(Boolean) as string[]
+  const facts = detail
+    ? [
+        { label: '导演', value: detail.director },
+        { label: '主演', value: detail.actor },
+        { label: '语言', value: detail.lang },
+        { label: '片源', value: detail.siteName }
+      ].filter((x) => x.value && x.value.trim())
+    : []
 
   return (
     <div className="tv-detail-page">
@@ -179,8 +184,24 @@ export function TvDetail(): JSX.Element {
               <h1>{title}</h1>
               {rating > 0 ? <span className="tv-rating">豆瓣 {rating.toFixed(1)}</span> : null}
             </div>
-            <div className="tv-detail-meta">{sub || '暂无分类信息'}</div>
-            {detail.content ? <p className="tv-detail-desc">{detail.content.replace(/\s+/g, ' ').slice(0, 320)}</p> : null}
+            {tags.length ? (
+              <div className="tv-detail-tags">
+                {tags.map((t) => (
+                  <span key={t}>{t}</span>
+                ))}
+              </div>
+            ) : null}
+            {detail.content ? <p className="tv-detail-desc">{detail.content.replace(/\s+/g, ' ').slice(0, 420)}</p> : null}
+            {facts.length ? (
+              <div className="tv-detail-facts">
+                {facts.map((f) => (
+                  <div key={f.label} className="tv-detail-fact">
+                    <small>{f.label}</small>
+                    <b>{f.value}</b>
+                  </div>
+                ))}
+              </div>
+            ) : null}
 
             <div className="tv-detail-actions">
               <button type="button" className="tv-btn primary" data-tv-focus data-tv-default="1" onClick={() => goPlay()}>

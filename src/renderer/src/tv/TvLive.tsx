@@ -143,7 +143,10 @@ export function TvLive(): JSX.Element {
                   }
                 >
                   <span className="tv-channel-logo">{ch.name.replace(/^CCTV[-\s]?/i, 'C').slice(0, 4)}</span>
-                  <b>{ch.name}</b>
+                  <span className="tv-channel-info">
+                    <b>{ch.name}</b>
+                    <small><i />直播中</small>
+                  </span>
                 </button>
               ))}
             </div>

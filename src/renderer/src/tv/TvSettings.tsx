@@ -182,6 +182,18 @@ export function TvSettings(): JSX.Element {
             ))}
           </div>
         )}
+
+        <div className="tv-sub-guide">
+          <div>
+            <b>订阅源使用说明</b>
+            <p>支持苹果 CMS、M3U、TVBox 与直播源。添加后会按订阅地址自动拉取片单；如果首页或搜索没有内容，点右上角「同步全部订阅」再试一次。</p>
+          </div>
+          <div className="tv-sub-guide-steps">
+            <span><i>1</i>粘贴订阅地址</span>
+            <span><i>2</i>点击添加订阅</span>
+            <span><i>3</i>同步全部订阅</span>
+          </div>
+        </div>
       </section>
 
       <section className="tv-settings-section tv-settings-about tv-about">
