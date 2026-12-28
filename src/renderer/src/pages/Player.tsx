@@ -3293,12 +3293,16 @@ export function Player(): JSX.Element {
     }
     window.addEventListener('keydown', onKey)
     let prev: boolean[] = []
-    let raf = 0
+    let timer = 0
     let lastPad = 0
-    const poll = (ts: number): void => {
-      raf = requestAnimationFrame(poll)
-      if (ts - lastPad < 110) return
-      lastPad = ts
+    let disposed = false
+    const poll = (): void => {
+      if (disposed) return
+      // 手柄轮询不需要跟 60fps 渲染帧绑在一起，约 8 次/秒足够，TV 上少一个常驻 rAF
+      timer = window.setTimeout(poll, 120)
+      const now = performance.now()
+      if (now - lastPad < 100) return
+      lastPad = now
       const pads = navigator.getGamepads?.() ?? []
       const pad = Array.from(pads).find((p): p is Gamepad => Boolean(p && p.connected))
       const a = artRef.current
@@ -3331,10 +3335,11 @@ export function Player(): JSX.Element {
       if (hit(3)) cycleRate()
       if (hit(9)) setDrawer((v) => !v)
     }
-    raf = requestAnimationFrame(poll)
+    timer = window.setTimeout(poll, 120)
     return () => {
+      disposed = true
+      window.clearTimeout(timer)
       window.removeEventListener('keydown', onKey)
-      cancelAnimationFrame(raf)
     }
   }, [dmFind, skipMenu, gearOpen, lineIndex, navigate, cycleRate])
 

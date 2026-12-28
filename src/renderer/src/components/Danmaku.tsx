@@ -20,12 +20,13 @@ interface Props {
   speed: number
   /** 防重叠：一条轨道的上一条尾巴进了画面才接新的，不去糊成一坨 */
   noOverlap: boolean
-  /** 同屏最多多少条（0 = 不限） */
+  /** 同屏最多多少条（0 = 自动按设备上限） */
   maxOnScreen?: number
 }
 
 interface Live {
-  el: HTMLSpanElement
+  text: string
+  color: string
   /** 当前左缘 x（px，相对弹幕层） */
   x: number
   /** 宽度 */
@@ -40,15 +41,17 @@ const PENDING_MAX = 80
 const MIN_GAP = 30
 
 /**
- * 弹幕层。
+ * 弹幕层（Canvas 单层渲染）。
  *
- * 位置自己算、位置自己推（rAF 驱动 transform），不用 CSS animation，
- * 这样「每条弹幕此刻在哪儿、尾巴到没到边界」都是可读的真值，
- * 排轨道不用靠估算时长，不会出现「全屏只剩一条」或者「一堆糊在同一行」。
+ * 之前每条弹幕都是一个 DOM span，并且开着 will-change: transform；
+ * 老电视的 WebView 上几十条弹幕就是几十个合成层，每个 rAF 都写 transform，
+ * 再叠加硬解视频画面，既吃 GPU 又容易文字撕裂。
  *
- * 不重叠的判定：同一轨道里最靠右那条的尾巴离开了右边界（留 MIN_GAP），
- * 新的一条才从右边进场。所有弹幕速度一致，进场后间距恒定，不会追尾。
- * 轨道全占着就把这条挂起，等空出来再放（最多等 4 秒）。
+ * 现在改成一块 canvas 统一画：
+ * - 不再为每条弹幕建/删 DOM 节点，也没有几十个合成层；
+ * - 位置按整数像素绘制，避免亚像素抖动和文字撕裂；
+ * - TV 端限制到约 30fps，并且同屏条数有硬上限；
+ * - 不播放时不再重绘，debug 统计也不再每帧写 DOM。
  */
 export function Danmaku({
   art,
@@ -64,82 +67,110 @@ export function Danmaku({
   maxOnScreen = 0
 }: Props): JSX.Element {
   const layerRef = useRef<HTMLDivElement>(null)
+  const canvasRef = useRef<HTMLCanvasElement>(null)
   const ptrRef = useRef(0)
   const liveRef = useRef<Live[]>([])
   const pendingRef = useRef<{ item: DanmakuItem; at: number }[]>([])
 
-  // 换集/换片：从头开始
-  useEffect(() => {
-    ptrRef.current = 0
-    liveRef.current = []
-    pendingRef.current = []
-    if (layerRef.current) layerRef.current.textContent = ''
-  }, [items])
-
   useEffect(() => {
     const layer = layerRef.current
-    if (!layer) return
-    layer.textContent = ''
+    const canvas = canvasRef.current
+    if (!layer || !canvas) return
+    const ctx = canvas.getContext('2d', { alpha: true })
+    if (!ctx) return
+
+    ptrRef.current = 0
     liveRef.current = []
     pendingRef.current = []
-    ptrRef.current = 0
-    if (!art || !enabled || items.length === 0) return
+    const clearCanvas = (): void => {
+      const w = canvas.width
+      const h = canvas.height
+      if (w > 0 && h > 0) ctx.clearRect(0, 0, w, h)
+    }
+    if (!art || !enabled || items.length === 0) {
+      clearCanvas()
+      return
+    }
 
+    const tv = document.documentElement.classList.contains('tv-mode')
+    /** 老电视 30fps 足够顺眼，主线程和 GPU 压力直接减半 */
+    const frameMs = tv ? 30 : 14
+    /** 电视 WebView 的 CSS 视口只有 960×540、DPR=2，按 1 画再放大字会糊；封顶 2 即可 */
+    const dpr = Math.min(window.devicePixelRatio || 1, 2)
     const laneH = Math.max(14, Math.round(fontSize * lineGap))
     const spd = Math.max(40, speed)
-    /** 每条轨道上一次被用到的时刻，挑轨道时优先最久没用过的 */
-    const laneUse: number[] = []
+    const fontFamily = getComputedStyle(layer).fontFamily || 'sans-serif'
+    const font = `600 ${fontSize}px ${fontFamily}`
+    const strokeWidth = Math.max(2, Math.round(fontSize * 0.12))
+    /** 0 表示自动：TV 端压到 80 条，其他端 160 条，避免极端刷屏拖垮整个播放页 */
+    const screenCap =
+      maxOnScreen > 0 ? Math.min(maxOnScreen, tv ? 90 : 180) : tv ? 80 : 160
+    const measureCache = new Map<string, number>()
+
+    let cssW = 1
+    let cssH = 1
     let raf = 0
     let alive = true
     let lastTs = performance.now()
+    let lastStat = 0
     let prevT = -1
+    /** 上一帧画布上是否还有弹幕，清空后别每帧白刷一块空画布 */
+    let hadLive = false
+    /** 每条轨道上一次被用到的时刻，挑轨道时优先最久没用过的 */
+    const laneUse: number[] = []
 
     const clearAll = (): void => {
-      layer.textContent = ''
       liveRef.current = []
       pendingRef.current = []
       laneUse.length = 0
+      hadLive = false
+      ctx.clearRect(0, 0, cssW, cssH)
     }
 
-    /** 弹幕层的实际高度；百分比高度万一没解析出来就按播放器高度兜一下 */
-    const availH = (): number => {
-      const h = layer.getBoundingClientRect().height
-      if (h > 0) return h
-      const ph = layer.parentElement?.getBoundingClientRect().height ?? 0
-      return ph > 0 ? ph * Math.max(0.25, Math.min(1, area)) : 0
+    const setupCanvas = (): void => {
+      const r = layer.getBoundingClientRect()
+      const w = Math.max(1, Math.round(r.width))
+      const h = Math.max(1, Math.round(r.height))
+      if (w === cssW && h === cssH && canvas.width === Math.max(1, Math.round(w * dpr))) return
+      cssW = w
+      cssH = h
+      canvas.width = Math.max(1, Math.round(w * dpr))
+      canvas.height = Math.max(1, Math.round(h * dpr))
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+      ctx.font = font
+      ctx.textBaseline = 'top'
+      ctx.lineJoin = 'round'
     }
+    setupCanvas()
 
-    const laneCount = (): number => {
-      const h = availH()
-      const n = Math.floor(h / laneH)
-      // 别硬塞：区域小（横屏 + 显示区域调到 10%）时就按实际能放几条来，
-      // 否则第 3 条轨道整条落在层外，被 overflow 裁掉，看着像丢弹幕
-      return Math.max(1, n)
-    }
+    const laneCount = (): number => Math.max(1, Math.floor(cssH / laneH))
 
-    /** 某条轨道上最靠右的那条弹幕的尾巴位置；空轨道返回 -Infinity */
-    const laneTail = (lane: number): number => {
-      let tail = -Infinity
-      for (const l of liveRef.current) {
-        if (l.lane !== lane) continue
-        const r = l.x + l.w
-        if (r > tail) tail = r
-      }
-      return tail
+    const measureWidth = (text: string): number => {
+      const hit = measureCache.get(text)
+      if (hit !== undefined) return hit
+      if (measureCache.size > 2000) measureCache.clear()
+      const w = ctx.measureText(text).width
+      measureCache.set(text, w)
+      return w
     }
 
     /** 挑轨道：能接的里面挑最久没用过的，让弹幕摊开而不是全挤在前几条 */
     const pickLane = (): number => {
       const n = laneCount()
-      const cw = layer.clientWidth
+      const tails = new Array<number>(n).fill(-Infinity)
+      for (const l of liveRef.current) {
+        if (l.lane >= n) continue
+        const tail = l.x + l.w
+        if (tail > tails[l.lane]) tails[l.lane] = tail
+      }
       let best = -1
       let bestUse = Infinity
       let tightLane = 0
       let tightTail = Infinity
       for (let i = 0; i < n; i++) {
-        const tail = laneTail(i)
+        const tail = tails[i]
         const use = laneUse[i] ?? 0
-        if (tail <= cw - MIN_GAP && use < bestUse) {
+        if (tail <= cssW - MIN_GAP && use < bestUse) {
           bestUse = use
           best = i
         }
@@ -156,48 +187,47 @@ export function Danmaku({
     }
 
     const spawn = (item: DanmakuItem): boolean => {
-      if (maxOnScreen > 0 && liveRef.current.length >= maxOnScreen) return false
-      const el = document.createElement('span')
-      el.className = 'dm-item'
-      el.textContent = item.text
-      el.style.fontSize = `${fontSize}px`
-      if (item.color) el.style.color = item.color
-      // 先藏起来量宽度，抢不到轨道时不会闪一下
-      el.style.visibility = 'hidden'
-      layer.appendChild(el)
-
-      const w = el.offsetWidth
-      if (w <= 0) {
-        el.remove()
-        return false
-      }
-
+      if (liveRef.current.length >= screenCap) return false
+      const text = item.text
+      if (!text) return false
+      const w = measureWidth(text)
+      if (w <= 0) return false
       const lane = pickLane()
-      if (lane < 0) {
-        el.remove()
-        return false
-      }
-
-      const x = layer.clientWidth + 2
-      el.style.top = `${lane * laneH}px`
-      el.style.transform = `translate3d(${x}px, 0, 0)`
-      el.style.visibility = ''
-      liveRef.current.push({ el, x, w, lane })
+      if (lane < 0) return false
+      liveRef.current.push({
+        text,
+        color: item.color || '#ffffff',
+        x: cssW + 2,
+        w,
+        lane
+      })
       return true
     }
 
     const advance = (dt: number): void => {
-      const next: Live[] = []
-      for (const l of liveRef.current) {
+      const live = liveRef.current
+      let n = 0
+      for (const l of live) {
         l.x -= spd * dt
-        if (l.x + l.w < -8) {
-          l.el.remove()
-          continue
-        }
-        l.el.style.transform = `translate3d(${l.x}px, 0, 0)`
-        next.push(l)
+        if (l.x + l.w >= -8) live[n++] = l
       }
-      liveRef.current = next
+      live.length = n
+    }
+
+    const render = (): void => {
+      ctx.clearRect(0, 0, cssW, cssH)
+      ctx.font = font
+      ctx.textBaseline = 'top'
+      ctx.lineJoin = 'round'
+      ctx.lineWidth = strokeWidth
+      ctx.strokeStyle = 'rgba(0, 0, 0, 0.82)'
+      for (const l of liveRef.current) {
+        const x = Math.round(l.x)
+        const y = Math.round(l.lane * laneH)
+        ctx.strokeText(l.text, x, y)
+        ctx.fillStyle = l.color
+        ctx.fillText(l.text, x, y)
+      }
     }
 
     const seekIndex = (t: number): number => {
@@ -216,6 +246,10 @@ export function Danmaku({
 
     const tick = (ts: number): void => {
       if (!alive) return
+      if (ts - lastTs < frameMs) {
+        raf = requestAnimationFrame(tick)
+        return
+      }
       const dt = Math.min(0.12, Math.max(0, (ts - lastTs) / 1000))
       lastTs = ts
 
@@ -252,24 +286,55 @@ export function Danmaku({
           pendingRef.current.shift()
           budget--
         }
+        advance(dt)
       }
 
-      if (playing) advance(dt)
+      if (liveRef.current.length > 0) {
+        render()
+        hadLive = true
+      } else if (hadLive) {
+        ctx.clearRect(0, 0, cssW, cssH)
+        hadLive = false
+      }
 
-      // 排查用：轨道数 / 屏上条数 / 挂起条数
-      layer.dataset.stat = `${laneCount()}|${liveRef.current.length}|${pendingRef.current.length}`
+      if (ts - lastStat > 600) {
+        lastStat = ts
+        const stat = `${laneCount()}|${liveRef.current.length}|${pendingRef.current.length}`
+        if (layer.dataset.stat !== stat) layer.dataset.stat = stat
+      }
 
       prevT = t
       raf = requestAnimationFrame(tick)
+    }
+
+    const onResize = (): void => {
+      const oldW = cssW
+      const oldH = cssH
+      setupCanvas()
+      if (oldW !== cssW || oldH !== cssH) {
+        if (liveRef.current.length > 0) render()
+        else ctx.clearRect(0, 0, cssW, cssH)
+      }
+    }
+    let ro: ResizeObserver | null = null
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(onResize)
+      ro.observe(layer)
+    } else {
+      window.addEventListener('resize', onResize)
     }
 
     raf = requestAnimationFrame(tick)
     return () => {
       alive = false
       cancelAnimationFrame(raf)
-      clearAll()
+      ro?.disconnect()
+      window.removeEventListener('resize', onResize)
+      liveRef.current = []
+      pendingRef.current = []
+      clearCanvas()
     }
-  }, [art, items, enabled, fontSize, lineGap, speed, noOverlap, area, maxOnScreen])
+  }, [art, items, enabled, fontSize, lineGap, speed, noOverlap, maxOnScreen])
 
   return (
     <div
@@ -280,10 +345,10 @@ export function Danmaku({
         top: `${dmTopPct(top)}%`,
         height: `${dmArea(area) * 74}%`
       }}
-      // 留个口子给排查用：on:条数 = 正在放，off:条数 = 没开或没取到
       data-dm={`${enabled ? 'on' : 'off'}:${items.length}`}
       aria-hidden
-    />
+    >
+      <canvas ref={canvasRef} className="dm-canvas" />
+    </div>
   )
 }
-

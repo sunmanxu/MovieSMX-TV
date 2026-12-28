@@ -2274,6 +2274,16 @@ body.mx-idle .art-video-player .art-bottom .art-progress {
   pointer-events: none;
   z-index: 30;
   transition: opacity 180ms var(--ease);
+  contain: layout paint;
+}
+
+.dm-canvas {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
 }
 
 .dm-item {
