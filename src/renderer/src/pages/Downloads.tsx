@@ -205,6 +205,7 @@ export function Downloads(): JSX.Element {
             <button
               type="button"
               className="dl-back-btn"
+              data-tv-focus
               aria-label="返回我的下载"
               onClick={() => setSeriesKeySel(null)}
             >
@@ -257,7 +258,7 @@ export function Downloads(): JSX.Element {
                 </div>
                 <div className="dlv-actions">
                   {t.status === 'done' ? (
-                    <button type="button" className="btn btn-sm btn-primary" onClick={() => playEpisode(activeGroup, t)}>
+                    <button type="button" className="btn btn-sm btn-primary" data-tv-focus onClick={() => playEpisode(activeGroup, t)}>
                       <Icon name="play" size={14} /> {seen ? '继续播放' : '播放'}
                     </button>
                   ) : null}
@@ -265,6 +266,7 @@ export function Downloads(): JSX.Element {
                     <button
                       type="button"
                       className="btn btn-sm"
+                      data-tv-focus
                       onClick={() => void act(() => window.api.downloads.pause(t.id), '已暂停')}
                     >
                       暂停
@@ -275,6 +277,7 @@ export function Downloads(): JSX.Element {
                       <button
                         type="button"
                         className="btn btn-sm dl-move-btn"
+                        data-tv-focus
                         title="队列提前"
                         aria-label="队列提前"
                         onClick={() => void act(() => window.api.downloads.move(t.id, -1))}
@@ -284,6 +287,7 @@ export function Downloads(): JSX.Element {
                       <button
                         type="button"
                         className="btn btn-sm dl-move-btn"
+                        data-tv-focus
                         title="队列延后"
                         aria-label="队列延后"
                         onClick={() => void act(() => window.api.downloads.move(t.id, 1))}
@@ -296,6 +300,7 @@ export function Downloads(): JSX.Element {
                     <button
                       type="button"
                       className="btn btn-sm"
+                      data-tv-focus
                       onClick={() =>
                         void act(() => window.api.downloads.retry(t.id), t.status === 'paused' ? '已继续下载' : '已重新加入队列')
                       }
@@ -304,7 +309,7 @@ export function Downloads(): JSX.Element {
                     </button>
                   ) : null}
                   {!active ? (
-                    <button type="button" className="btn btn-sm btn-ghost danger" onClick={() => remove(t)} aria-label="删除">
+                    <button type="button" className="btn btn-sm btn-ghost danger" data-tv-focus onClick={() => remove(t)} aria-label="删除">
                       <Icon name="trash" size={14} />
                     </button>
                   ) : null}
@@ -324,7 +329,7 @@ export function Downloads(): JSX.Element {
           <h1>我的下载</h1>
           <div className="page-sub">按剧名归类；点进剧集再选集播放，离线续播、播完自动下一集</div>
         </div>
-        <button type="button" className="btn" disabled={!counts.done} onClick={clearDone}>
+        <button type="button" className="btn" data-tv-focus disabled={!counts.done} onClick={clearDone}>
           <Icon name="trash" size={15} /> 清理已完成
         </button>
       </div>
@@ -333,6 +338,7 @@ export function Downloads(): JSX.Element {
         <button
           type="button"
           className={`chip${wifiOnly ? ' active' : ''}`}
+          data-tv-focus
           aria-pressed={wifiOnly}
           onClick={() => updateSettings({ downloadWifiOnly: !wifiOnly })}
         >
@@ -341,6 +347,7 @@ export function Downloads(): JSX.Element {
         <button
           type="button"
           className={`chip${autoClean ? ' active' : ''}`}
+          data-tv-focus
           aria-pressed={autoClean}
           onClick={() => updateSettings({ autoCleanWatched: !autoClean })}
         >
@@ -356,7 +363,7 @@ export function Downloads(): JSX.Element {
             ['done', '已完成', counts.done]
           ] as const
         ).map(([id, label, n]) => (
-          <button key={id} type="button" className={tab === id ? 'on' : ''} onClick={() => setTab(id)}>
+          <button key={id} type="button" className={tab === id ? 'on' : ''} data-tv-focus onClick={() => setTab(id)}>
             {label} {n ? <span className="seg-count">{n}</span> : null}
           </button>
         ))}
@@ -395,6 +402,7 @@ export function Downloads(): JSX.Element {
               <div
                 key={g.key}
                 className="dlv-card dl-series-card"
+                data-tv-focus
                 role="button"
                 tabIndex={0}
                 onClick={() => setSeriesKeySel(g.key)}

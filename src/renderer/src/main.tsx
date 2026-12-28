@@ -1,7 +1,6 @@
 import ReactDOM from 'react-dom/client'
 import { Capacitor } from '@capacitor/core'
 import { App as CapApp } from '@capacitor/app'
-import { App } from './App'
 import './styles/app.css'
 import './styles/phone.css'
 import './styles/tablet-mode.css'
@@ -46,6 +45,8 @@ async function start(): Promise<void> {
     const { TvApp } = await import('./tv/TvApp')
     ReactDOM.createRoot(root).render(<TvApp />)
   } else {
+    // 非 TV 端按需加载完整 App，TV 启动包不再连带加载 PC/手机侧栏与页面
+    const { App } = await import('./App')
     ReactDOM.createRoot(root).render(<App />)
   }
 }

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { pinyin } from 'pinyin-pro'
@@ -958,10 +958,15 @@ export function TvSearch(): JSX.Element {
 
               {padMode === 'qwerty' ? (
                 <div className="tv-dock-grid ten" onKeyDown={onGridKeyDown}>
-                  {KEYS.map((k) => (
-                    <button key={k} type="button" className="tv-dock-key qwerty-key" data-tv-focus onClick={() => pressKey(k)}>
-                      {k}
-                    </button>
+                  {[KEYS.slice(0, 10), KEYS.slice(10, 20), KEYS.slice(20)].map((row, ri) => (
+                    <Fragment key={ri}>
+                      {ri === 2 ? <span className="tv-dock-key-gap" aria-hidden="true" /> : null}
+                      {row.map((k) => (
+                        <button key={k} type="button" className="tv-dock-key qwerty-key" data-tv-focus onClick={() => pressKey(k)}>
+                          {k}
+                        </button>
+                      ))}
+                    </Fragment>
                   ))}
                 </div>
               ) : null}

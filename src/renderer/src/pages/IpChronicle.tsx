@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
 import type { Vod } from '@shared/types'
@@ -254,6 +254,149 @@ function ChronTrack({ children }: { children: ReactNode }): JSX.Element {
   )
 }
 
+/** TV 编年史泳道：横向只挂当前可视卡 ± 几张，纵向离开视口的整条泳道卸载为等高占位 */
+function TvChronLane({
+  lane,
+  bigPoster,
+  directStatic,
+  initialNear,
+  index
+}: {
+  lane: {
+    u: IpUniverse
+    meta: { label: string; color: string }
+    items: ChronEntry[]
+    range: string
+    desc: string
+    newest: number
+  }
+  bigPoster?: boolean
+  directStatic?: boolean
+  initialNear: boolean
+  index: number
+}): JSX.Element {
+  const laneRef = useRef<HTMLElement>(null)
+  const trackRef = useRef<HTMLDivElement>(null)
+  const [near, setNear] = useState(initialNear)
+  const [placeholderH, setPlaceholderH] = useState(0)
+  const total = lane.items.length
+  const [win, setWin] = useState(() => ({ s: 0, e: Math.min(total, 7) }))
+  const metricRef = useRef({ pitch: 238, gap: 16 })
+  const [metric, setMetric] = useState(metricRef.current)
+
+  useEffect(() => {
+    const el = laneRef.current
+    if (!el || typeof IntersectionObserver === 'undefined') return
+    const root = document.querySelector<HTMLElement>('.tv-main')
+    const io = new IntersectionObserver(
+      (entries) => {
+        const hit = entries.some((e) => e.isIntersecting)
+        setNear((prev) => {
+          if (!hit && prev && el.offsetHeight > 40) setPlaceholderH(el.offsetHeight)
+          return hit
+        })
+      },
+      { root, rootMargin: '560px 0px', threshold: 0.01 }
+    )
+    io.observe(el)
+    return () => io.disconnect()
+  }, [])
+
+  const syncWindow = useCallback((): void => {
+    const track = trackRef.current
+    if (!track) return
+    const cards = track.querySelectorAll<HTMLElement>('.ipc-card')
+    const c0 = cards[0]
+    if (!c0) return
+    const w = c0.getBoundingClientRect().width
+    if (w < 2) return
+    const c1 = cards[1]
+    const gap = c1 ? c1.getBoundingClientRect().left - c0.getBoundingClientRect().left - w : metricRef.current.gap
+    const pitch = w + (gap > 0 ? gap : 10)
+    if (Math.abs(pitch - metricRef.current.pitch) > 0.5 || Math.abs(gap - metricRef.current.gap) > 0.5) {
+      metricRef.current = { pitch, gap }
+      setMetric(metricRef.current)
+    }
+    const first = Math.max(0, Math.floor((track.scrollLeft - 6) / pitch))
+    const last = Math.ceil((track.scrollLeft + track.clientWidth - 6) / pitch)
+    const overscan = 3
+    const s = Math.max(0, Math.min(total, first - overscan))
+    const e = Math.min(total, Math.max(s + 1, last + overscan))
+    setWin((cur) => (cur.s === s && cur.e === e ? cur : { s, e }))
+    const max = Math.max(0, track.scrollWidth - track.clientWidth)
+    track.dataset.overflow = max > 2 ? '1' : '0'
+    track.dataset.atStart = track.scrollLeft > 2 ? '1' : '0'
+    track.dataset.atEnd = max <= 2 || track.scrollLeft >= max - 2 ? '1' : '0'
+  }, [total])
+
+  useLayoutEffect(() => {
+    if (!near) return
+    syncWindow()
+  }, [near, total, syncWindow])
+
+  useEffect(() => {
+    const track = trackRef.current
+    if (!track) return
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => syncWindow()) : null
+    ro?.observe(track)
+    window.addEventListener('resize', syncWindow)
+    return () => {
+      ro?.disconnect()
+      window.removeEventListener('resize', syncWindow)
+    }
+  }, [near, syncWindow])
+
+  const { pitch, gap } = metric
+  const s = Math.max(0, Math.min(win.s, Math.max(0, total - 1)))
+  const e = Math.max(Math.min(s + 1, total), Math.min(win.e, total))
+  const leftPad = s > 0 ? s * pitch - gap : 0
+  const rightPad = e < total ? (total - e) * pitch - gap : 0
+
+  return (
+    <section
+      ref={laneRef}
+      className={`ipc-lane${!near ? ' is-recycled' : ''}`}
+      style={
+        {
+          '--lane': lane.meta.color,
+          height: !near ? `${placeholderH || 0}px` : undefined,
+          minHeight: !near && !placeholderH ? 'calc(clamp(128px, 11.2vw, 214px) * 1.5 + 118px)' : undefined
+        } as CSSProperties
+      }
+      aria-label={lane.meta.label}
+      data-ipc-lane={index}
+    >
+      <div className="ipc-lane-head">
+        <span className="ipc-lane-dot" />
+        <div className="ipc-lane-title">
+          <h3 className="ipc-lane-name">{lane.meta.label}</h3>
+          <span className="ipc-lane-sub">
+            {lane.items.length} 部{lane.range ? ` · ${lane.range}` : ''}
+          </span>
+          <span className="ipc-lane-desc">{lane.desc}</span>
+        </div>
+      </div>
+      {near ? (
+        <div className="ipc-track" role="list" ref={trackRef} onScroll={syncWindow}>
+          <div className="ipc-track-inner">
+            {leftPad > 0 ? <span className="ipc-track-spacer" style={{ width: `${leftPad}px` }} aria-hidden="true" /> : null}
+            {lane.items.slice(s, e).map((entry) => (
+              <ChronCard
+                key={`${entry.vod.siteId}-${entry.vod.vodId}`}
+                entry={entry}
+                hot={lane.newest >= 2025 && entry.year === lane.newest}
+                bigPoster={bigPoster}
+                directStatic={directStatic}
+              />
+            ))}
+            {rightPad > 0 ? <span className="ipc-track-spacer" style={{ width: `${rightPad}px` }} aria-hidden="true" /> : null}
+          </div>
+        </div>
+      ) : null}
+    </section>
+  )
+}
+
 interface Props {
   owner: 'marvel' | 'dc'
   entries: ChronEntry[]
@@ -351,40 +494,53 @@ export function IpChronicle({
     )
   }
 
+  const useTvVirtual = bigPoster && typeof document !== 'undefined' && document.documentElement.classList.contains('tv-mode')
+
   return (
     <div className={`ipc-body${bigPoster ? ' is-big' : ''}`}>
-      {lanes.map((lane) => (
-        <section
-          className="ipc-lane"
-          key={lane.u}
-          style={{ '--lane': lane.meta.color } as CSSProperties}
-          aria-label={lane.meta.label}
-        >
-          <div className="ipc-lane-head">
-            <span className="ipc-lane-dot" />
-            <div className="ipc-lane-title">
-              <h3 className="ipc-lane-name">{lane.meta.label}</h3>
-              <span className="ipc-lane-sub">
-                {lane.items.length} 部{lane.range ? ` · ${lane.range}` : ''}
-              </span>
-              <span className="ipc-lane-desc">{lane.desc}</span>
+      {lanes.map((lane, idx) =>
+        useTvVirtual ? (
+          <TvChronLane
+            key={lane.u}
+            lane={lane}
+            bigPoster={bigPoster}
+            directStatic={directStatic}
+            initialNear={idx < 2}
+            index={idx}
+          />
+        ) : (
+          <section
+            className="ipc-lane"
+            key={lane.u}
+            style={{ '--lane': lane.meta.color } as CSSProperties}
+            aria-label={lane.meta.label}
+          >
+            <div className="ipc-lane-head">
+              <span className="ipc-lane-dot" />
+              <div className="ipc-lane-title">
+                <h3 className="ipc-lane-name">{lane.meta.label}</h3>
+                <span className="ipc-lane-sub">
+                  {lane.items.length} 部{lane.range ? ` · ${lane.range}` : ''}
+                </span>
+                <span className="ipc-lane-desc">{lane.desc}</span>
+              </div>
             </div>
-          </div>
-          <ChronTrack>
-            <div className="ipc-track-inner">
-              {lane.items.map((entry) => (
-                <ChronCard
-                  key={`${entry.vod.siteId}-${entry.vod.vodId}`}
-                  entry={entry}
-                  hot={lane.newest >= 2025 && entry.year === lane.newest}
-                  bigPoster={bigPoster}
-                  directStatic={directStatic}
-                />
-              ))}
-            </div>
-          </ChronTrack>
-        </section>
-      ))}
+            <ChronTrack>
+              <div className="ipc-track-inner">
+                {lane.items.map((entry) => (
+                  <ChronCard
+                    key={`${entry.vod.siteId}-${entry.vod.vodId}`}
+                    entry={entry}
+                    hot={lane.newest >= 2025 && entry.year === lane.newest}
+                    bigPoster={bigPoster}
+                    directStatic={directStatic}
+                  />
+                ))}
+              </div>
+            </ChronTrack>
+          </section>
+        )
+      )}
     </div>
   )
 }

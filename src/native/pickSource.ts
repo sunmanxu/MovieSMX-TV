@@ -9,6 +9,7 @@ import type { Vod } from '@shared/types'
 import { playPayload } from './service'
 import { resolvePlayUrl } from './resolve'
 import { checkMedia } from './mediaCheck'
+import { rankOf } from './siteRank'
 
 export interface Picked {
   siteId: string
@@ -25,6 +26,15 @@ export interface SourceProbeResult {
   ms: number
   error?: string
   blocked?: boolean
+  width?: number
+  height?: number
+  area?: number
+  /** 站点健康度：2 好 / 1 未知 / 0 差 */
+  health?: number
+  siteName?: string
+  lineName?: string
+  lineIndex?: number
+  epIndex?: number
 }
 
 function origin(url: string): string | undefined {
@@ -74,26 +84,41 @@ export async function probeSource(
   timeoutMs = 12_000
 ): Promise<SourceProbeResult> {
   const t0 = Date.now()
+  let pHealth = 1
   const work = (async (): Promise<SourceProbeResult> => {
     try {
       const p = await playPayload(vod.siteId, vod.vodId)
+      pHealth = 2 - rankOf(p.siteApi || '')
       const lines = p.detail?.lines ?? []
-      if (!lines.length) return { ok: false, ms: Date.now() - t0, error: '没拿到播放线路' }
+      if (!lines.length) return { ok: false, ms: Date.now() - t0, error: '没拿到播放线路', health: pHealth }
       const line = lines[lineIndex] ?? lines[0]
       const ep = line?.episodes?.[epIndex] ?? line?.episodes?.[0]
-      if (!ep) return { ok: false, ms: Date.now() - t0, error: '这一集没有资源' }
+      if (!ep) return { ok: false, ms: Date.now() - t0, error: '这一集没有资源', health: pHealth }
       const referer = p.siteApi ? origin(p.siteApi) : undefined
       const r = await resolvePlayUrl(ep.url, referer)
       if (!r.ok || !r.url) {
-        return { ok: false, ms: Date.now() - t0, error: r.error || '解析播放地址失败' }
+        return { ok: false, ms: Date.now() - t0, error: r.error || '解析播放地址失败', health: pHealth }
       }
       const c = await checkMedia(r.url, referer)
       const ms = c.ms ?? Date.now() - t0
-      if (!c.ok) return { ok: false, ms, error: c.error || '不能播放', blocked: c.blocked }
-      return { ok: true, ms }
+      if (!c.ok) {
+        return { ok: false, ms, error: c.error || '不能播放', blocked: c.blocked, health: pHealth }
+      }
+      return {
+        ok: true,
+        ms,
+        width: c.width,
+        height: c.height,
+        area: c.area,
+        health: pHealth,
+        siteName: p.detail?.siteName || vod.siteName || vod.siteId,
+        lineName: line.name || `线路${lines.indexOf(line) + 1}`,
+        lineIndex: lines.indexOf(line),
+        epIndex: line.episodes.indexOf(ep)
+      }
     } catch (e) {
       const msg = String((e as Error)?.message ?? e)
-      return { ok: false, ms: Date.now() - t0, error: msg }
+      return { ok: false, ms: Date.now() - t0, error: msg, health: pHealth }
     }
   })()
 

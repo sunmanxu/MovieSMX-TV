@@ -91,6 +91,35 @@ export interface CheckResult {
   blocked?: boolean
   /** 拉播放列表 + 首分片的网络耗时（毫秒） */
   ms?: number
+  /** 播放列表里声明的最高分辨率（用于可播线路排序） */
+  width?: number
+  height?: number
+  area?: number
+}
+
+function coverResolution(text: string, url: string): { width: number; height: number; area: number } | undefined {
+  let width = 0
+  let height = 0
+  const re = /RESOLUTION=(\d{2,5})x(\d{2,5})/gi
+  let m: RegExpExecArray | null
+  while ((m = re.exec(text))) {
+    const w = Number(m[1]) || 0
+    const h = Number(m[2]) || 0
+    if (w * h > width * height) {
+      width = w
+      height = h
+    }
+  }
+  if (!height) {
+    // 有些直链/子列表不写 RESOLUTION，只能从地址里的 1080p / 720p 兜底
+    const hit = /(?:^|[^0-9])(2160|1440|1080|720|576|480|360)[pP]/.exec(url)
+    if (hit) {
+      height = Number(hit[1]) || 0
+      width = height ? Math.round((height * 16) / 9) : 0
+    }
+  }
+  if (!width || !height) return undefined
+  return { width, height, area: width * height }
 }
 
 export async function checkMedia(url: string, referer?: string): Promise<CheckResult> {
@@ -99,8 +128,20 @@ export async function checkMedia(url: string, referer?: string): Promise<CheckRe
   const t0 = Date.now()
   try {
     let base = url
+    const isM3u8 = /\.m3u8(\?|#|$)/i.test(base)
+    if (!isM3u8) {
+      // 直链（mp4/flv/mkv/ts 等）：只拉前 2KB 确认能出数据，不整段下载
+      const buf = await httpBuffer(base, {
+        timeout: 9000,
+        referer,
+        headers: { Range: 'bytes=0-2047' }
+      })
+      if (!buf || buf.byteLength <= 0) return { ok: false, error: '直链没有返回数据', ms: Date.now() - t0 }
+      return { ok: true, ms: Date.now() - t0, ...coverResolution('', base) }
+    }
     let txt = await httpText(base, { timeout: 7000, referer, retries: 0 })
     if (!/#EXTM3U/i.test(txt)) return { ok: false, error: '返回的不是播放列表', ms: Date.now() - t0 }
+    let resolution = coverResolution(txt, base)
 
     // master 列表：先把第一个子列表也拉下来
     if (txt.includes('#EXT-X-STREAM-INF')) {
@@ -108,18 +149,20 @@ export async function checkMedia(url: string, referer?: string): Promise<CheckRe
       if (sub) {
         base = absUrl(base, sub)
         txt = await httpText(base, { timeout: 7000, referer, retries: 0 })
+        const subRes = coverResolution(txt, base)
+        if (subRes && (!resolution || subRes.area > resolution.area)) resolution = subRes
       }
     }
 
     // 真正的分片能不能下：这一层过了，播放器就基本不会卡在黑屏
     const seg = firstUri(txt)
-    if (!seg) return { ok: true, ms: Date.now() - t0 }
+    if (!seg) return { ok: true, ms: Date.now() - t0, ...resolution }
     await httpBuffer(absUrl(base, seg), {
       timeout: 9000,
       referer,
       headers: { Range: 'bytes=0-16383' }
     })
-    return { ok: true, ms: Date.now() - t0 }
+    return { ok: true, ms: Date.now() - t0, ...resolution }
   } catch (e) {
     const msg = String((e as Error)?.message ?? e)
     const blocked = looksBlocked(msg)

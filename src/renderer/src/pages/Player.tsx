@@ -26,6 +26,21 @@ import { syncTvFocusRing } from '@/tv/tvFocusRing'
  * check 预检线路能不能播，pick 从候选里实测挑一个能播的。
  * 用可选调用，桌面端跑也不会炸。
  */
+interface SourceProbeResult {
+  ok: boolean
+  ms?: number
+  error?: string
+  blocked?: boolean
+  width?: number
+  height?: number
+  area?: number
+  health?: number
+  siteName?: string
+  lineName?: string
+  lineIndex?: number
+  epIndex?: number
+}
+
 interface ExtraApi {
   check?: (url: string, referer?: string) => Promise<{ ok: boolean; error?: string; blocked?: boolean }>
   pick?: (
@@ -39,11 +54,7 @@ interface ExtraApi {
     lineIndex: number
     epIndex: number
   } | null>
-  probeSource?: (
-    vod: Vod,
-    lineIndex: number,
-    epIndex: number
-  ) => Promise<{ ok: boolean; ms?: number; error?: string; blocked?: boolean }>
+  probeSource?: (vod: Vod, lineIndex: number, epIndex: number) => Promise<SourceProbeResult>
 }
 
 function extraApi(): ExtraApi {
@@ -58,7 +69,97 @@ type GestureHud =
 
 type SwitchCarry = { position: number; at: number }
 
-type SourceProbeInfo = { status: 'loading' | 'ok' | 'fail'; ms?: number; error?: string }
+type SourceProbeInfo = {
+  status: 'loading' | 'ok' | 'fail'
+  ms?: number
+  error?: string
+  area?: number
+  width?: number
+  height?: number
+  health?: number
+}
+
+interface AutoCandidate {
+  key: string
+  siteId: string
+  vodId: string
+  siteName: string
+  lineIndex: number
+  epIndex: number
+  lineName: string
+  vod: Vod
+  isSameSite: boolean
+  order: number
+}
+
+function routeKeyOf(siteId: string, vodId: string, lineIndex: number, epIndex: number): string {
+  return `${siteId}|${vodId}|${lineIndex}|${epIndex}`
+}
+
+function candidateLabel(c: AutoCandidate): string {
+  if (c.isSameSite) return c.lineName || `线路${c.lineIndex + 1}`
+  return c.siteName || c.siteId
+}
+
+function buildAutoCandidates(
+  detail: (Vod & { lines?: Array<{ name?: string; episodes?: Array<{ name?: string; url: string }> }> }) | null | undefined,
+  others: Vod[],
+  siteId: string,
+  vodId: string,
+  lineIndex: number,
+  epIndex: number
+): AutoCandidate[] {
+  const out: AutoCandidate[] = []
+  const seen = new Set<string>()
+  const add = (c: AutoCandidate): void => {
+    if (!c.siteId || !c.vodId || seen.has(c.key)) return
+    seen.add(c.key)
+    out.push({ ...c, order: out.length })
+  }
+  const lines = detail?.lines ?? []
+  lines.forEach((ln, li) => {
+    if (li === lineIndex || !ln?.episodes?.length) return
+    const ei = Math.min(epIndex, ln.episodes.length - 1)
+    const key = routeKeyOf(siteId, vodId, li, ei)
+    const lineName = ln.name || `线路${li + 1}`
+    add({
+      key,
+      siteId,
+      vodId,
+      siteName: detail?.siteName || siteId,
+      lineIndex: li,
+      epIndex: ei,
+      lineName,
+      vod: {
+        ...(detail as Vod),
+        siteId,
+        vodId,
+        siteName: detail?.siteName || siteId,
+        name: detail?.name || '',
+        pic: detail?.pic || ''
+      },
+      isSameSite: true,
+      order: 0
+    })
+  })
+  for (const o of others) {
+    if (!o?.siteId || !o?.vodId) continue
+    const key = routeKeyOf(o.siteId, o.vodId, 0, epIndex)
+    add({
+      key,
+      siteId: o.siteId,
+      vodId: o.vodId,
+      siteName: o.siteName || o.siteId,
+      lineIndex: 0,
+      epIndex,
+      lineName: '',
+      vod: o,
+      isSameSite: false,
+      order: 0
+    })
+  }
+  return out.slice(0, 8)
+}
 
 function sourceProbeKey(
   siteId: string,
@@ -417,6 +518,10 @@ export function Player(): JSX.Element {
   /** 换片源面板：各站点对当前集的实测结果，key 含当前站点/集数/候选站点 */
   const [sourceProbes, setSourceProbes] = useState<Record<string, SourceProbeInfo>>({})
   const sourceProbeCacheRef = useRef<Map<string, { at: number; info: SourceProbeInfo }>>(new Map())
+  /** TV 起播候选（同站其它线路 + 其它站点，去重前 8 个）及其实测结果 */
+  const [autoCandidates, setAutoCandidates] = useState<AutoCandidate[]>([])
+  const [autoProbes, setAutoProbes] = useState<Record<string, SourceProbeInfo>>({})
+  const autoProbeCacheRef = useRef<Map<string, { at: number; info: SourceProbeInfo }>>(new Map())
   const [sourceProbeTick, setSourceProbeTick] = useState(0)
   /** 换片源列表测速/重排期间记住当前焦点对应的片源，防止焦点跳回第一项 */
   const sourceFocusKeyRef = useRef('')
@@ -454,6 +559,31 @@ export function Player(): JSX.Element {
       })
       .map((x) => x.o)
   }, [others, sourceProbes, playedKeys, siteId, vodId, lineIndex, epIndex])
+  /** TV 自动候选排序：绿色可播 → 检测中/未检测 → 不可播；绿色内按分辨率面积大 → 站点健康度高 → 探测耗时短 → 原顺序 */
+  const orderedAutoCandidates = useMemo(() => {
+    const rank = (info?: SourceProbeInfo): number => {
+      if (!info) return 1
+      if (info.status === 'ok') return 0
+      if (info.status === 'loading') return 1
+      return 2
+    }
+    return autoCandidates
+      .map((c, idx) => ({ c, idx, info: autoProbes[c.key] }))
+      .sort((a, b) => {
+        const ra = rank(a.info)
+        const rb = rank(b.info)
+        if (ra !== rb) return ra - rb
+        if (ra === 0) {
+          const areaDiff = (b.info?.area ?? 0) - (a.info?.area ?? 0)
+          if (areaDiff) return areaDiff
+          const healthDiff = (b.info?.health ?? 0) - (a.info?.health ?? 0)
+          if (healthDiff) return healthDiff
+          const msDiff = (a.info?.ms ?? Number.MAX_SAFE_INTEGER) - (b.info?.ms ?? Number.MAX_SAFE_INTEGER)
+          if (msDiff) return msDiff
+        }
+        return a.idx - b.idx
+      })
+  }, [autoCandidates, autoProbes])
   const [art, setArt] = useState<Artplayer | null>(null)
   const [dm, setDm] = useState<DanmakuResult | null>(null)
   const [error, setError] = useState('')
@@ -999,7 +1129,8 @@ export function Player(): JSX.Element {
     let timer = 0
     let lastX = -1
     let lastY = -1
-    const IDLE = 2800
+    const isTv = document.documentElement.classList.contains('tv-mode')
+    const IDLE = isTv ? 3400 : 2800
     const overUi = (): boolean => {
       if (lastX < 0) return false
       const el = document.elementFromPoint(lastX, lastY)
@@ -1011,16 +1142,20 @@ export function Player(): JSX.Element {
     }
     const hide = (): void => {
       const v = document.querySelector('video')
-      // 手还在按钮上、或者正暂停着、或者面板/抽屉开着、或者遥控正在选按钮，就先不收
+      // 手还在按钮上、或者正暂停着、或者面板/抽屉开着，就先不收
       if (
         (v && v.paused) ||
         overUi() ||
         document.querySelector(
-          '.player-gear-panel, .player-sub-panel, .drawer.open, .dmx-panel, .dl-modal, .dms-panel, .player-page.tv-nav-focus'
+          '.player-gear-panel, .player-sub-panel, .drawer.open, .dmx-panel, .dl-modal, .dms-panel'
         )
       ) {
         timer = window.setTimeout(hide, 800)
         return
+      }
+      // TV 端闲置时连按钮选择模式一起退出，顶栏片名和底部按钮才会真正收回去
+      if (isTv && document.querySelector('.player-page.tv-nav-focus')) {
+        window.dispatchEvent(new Event('mx:tv-idle-exit'))
       }
       document.body.classList.add('mx-idle')
     }
@@ -1040,6 +1175,7 @@ export function Player(): JSX.Element {
     window.addEventListener('pointerdown', onAny)
     window.addEventListener('wheel', onAny, { passive: true })
     window.addEventListener('keydown', onAny)
+    window.addEventListener('mx:player-wake', onAny)
     // 暂停/继续要立刻反映到界面：暂停就亮出来，继续再重新计时
     document.addEventListener('play', onAny, true)
     document.addEventListener('pause', onAny, true)
@@ -1050,6 +1186,7 @@ export function Player(): JSX.Element {
       window.removeEventListener('pointerdown', onAny)
       window.removeEventListener('wheel', onAny)
       window.removeEventListener('keydown', onAny)
+      window.removeEventListener('mx:player-wake', onAny)
       document.removeEventListener('play', onAny, true)
       document.removeEventListener('pause', onAny, true)
     }
@@ -1068,15 +1205,67 @@ export function Player(): JSX.Element {
 
   /* ---------------- 自动换源 ----------------
    * 片源挂着不动是最难受的体验：进来先黑屏、等半天、再手动点重试、再手动去「换片源」。
-   * 这里改成播不了就自己往后找：本机已经知道哪些站有这部片（others），
-   * 逐个试过去，全部试完才把错误摆到脸上。
+   * TV 端先对「同站其它线路 + 其它站点」前 8 个候选做实测，只切未试过的绿色可播源；
+   * 同时保留 video:error / 解析失败 / 12 秒无画面 / waiting·stalled 卡顿的兜底换源，并用 Set 防止循环。
    */
-  const triedRef = useRef<Set<string>>(new Set())
+  const triedRoutesRef = useRef<Set<string>>(new Set())
+  const autoTriggeredRef = useRef<Set<string>>(new Set())
+  const startAutoTimerRef = useRef(0)
+  const stallTimerRef = useRef(0)
+  const autoHintTimerRef = useRef(0)
   const swapLock = useRef(false)
-  /** 自动换源导致的跳转要保留 triedRef，手动换片才清空 */
+  /** 自动换源导致的跳转要保留 triedRoutesRef，手动换片/换集/刷新才重置 */
   const autoSwapNavRef = useRef(false)
   /** 换源前记下播到第几秒，新源接着播 */
   const carryRef = useRef(0)
+  const startedRef = useRef(started)
+  startedRef.current = started
+  const errorRef = useRef(error)
+  errorRef.current = error
+  const routeRef = useRef({ siteId, vodId, lineIndex, epIndex })
+  routeRef.current = { siteId, vodId, lineIndex, epIndex }
+  const autoCandidatesRef = useRef<AutoCandidate[]>([])
+  autoCandidatesRef.current = autoCandidates
+  const orderedAutoRef = useRef<Array<{ c: AutoCandidate; info?: SourceProbeInfo; idx: number }>>([])
+
+  const clearAutoTimers = (): void => {
+    if (startAutoTimerRef.current) {
+      window.clearTimeout(startAutoTimerRef.current)
+      startAutoTimerRef.current = 0
+    }
+    if (stallTimerRef.current) {
+      window.clearTimeout(stallTimerRef.current)
+      stallTimerRef.current = 0
+    }
+  }
+  const resetAutoGuard = (clearRoutes: boolean): void => {
+    clearAutoTimers()
+    autoTriggeredRef.current.clear()
+    if (clearRoutes) triedRoutesRef.current.clear()
+  }
+  /** 带 90 秒缓存的单个候选实测（详情→解析→m3u8 首分片 16KB / 直链 2KB） */
+  const probeCandidateCached = async (c: AutoCandidate, probe: NonNullable<ExtraApi['probeSource']>): Promise<SourceProbeInfo> => {
+    const cache = autoProbeCacheRef.current
+    const hit = cache.get(c.key)
+    if (hit && Date.now() - hit.at < 90_000) {
+      setAutoProbes((prev) => (prev[c.key] === hit.info ? prev : { ...prev, [c.key]: hit.info }))
+      return hit.info
+    }
+    setAutoProbes((prev) => (prev[c.key]?.status === 'loading' ? prev : { ...prev, [c.key]: { status: 'loading' } }))
+    let res: SourceProbeResult
+    try {
+      res = await probe(c.vod, c.lineIndex, c.epIndex)
+    } catch (e) {
+      res = { ok: false, error: String((e as Error)?.message ?? e) }
+    }
+    const info: SourceProbeInfo = res.ok
+      ? { status: 'ok', ms: res.ms, area: res.area, width: res.width, height: res.height, health: res.health }
+      : { status: 'fail', ms: res.ms, error: res.error || '不能播放', health: res.health }
+    cache.set(c.key, { at: Date.now(), info })
+    if (cache.size > 200) cache.clear()
+    setAutoProbes((prev) => ({ ...prev, [c.key]: info }))
+    return info
+  }
   /** 手动换线路 / 换片源前调用：把当前播放秒数带给下一个播放页 */
   const rememberForSwitch = (): void => {
     const a = artRef.current
@@ -1089,6 +1278,27 @@ export function Player(): JSX.Element {
       carryRef.current = 0
       pendingSwitchCarry = null
     }
+  }
+  const navigateToCandidate = (c: AutoCandidate, opts: { reason?: string } = {}): void => {
+    const m = swapMeta.current
+    const cur = routeKeyOf(m.siteId, m.vodId, m.lineIndex, m.epIndex)
+    triedRoutesRef.current.add(cur)
+    triedRoutesRef.current.add(c.key)
+    autoTriggeredRef.current.add(cur)
+    rememberForSwitch()
+    const label = candidateLabel(c)
+    setError('')
+    setSwapNote(`${opts.reason ? `${opts.reason}，` : ''}已自动切到可播线路「${label}」`)
+    setHint(`已自动切到可播线路「${label}」`)
+    if (autoHintTimerRef.current) window.clearTimeout(autoHintTimerRef.current)
+    autoHintTimerRef.current = window.setTimeout(() => setHint(''), 4500)
+    const nm = m.name || detail?.name || nameFromUrl
+    const q = nm ? `?n=${encodeURIComponent(nm)}` : ''
+    autoSwapNavRef.current = true
+    m.navigate(
+      `/play/${encodeURIComponent(c.siteId)}/${encodeURIComponent(c.vodId)}/${c.lineIndex}/${c.epIndex}${q}`,
+      { replace: true }
+    )
   }
   const switchLine = (li: number): void => {
     // TV 端点选集抽屉里的线路后直接收起面板回到画面；点当前线路也收起，避免看起来没反应
@@ -1156,6 +1366,8 @@ export function Player(): JSX.Element {
   }
   const swapMeta = useRef({
     others: [] as Vod[],
+    autoCandidates: [] as AutoCandidate[],
+    detail: null as PlayPayload['detail'],
     siteId,
     vodId,
     lineIndex,
@@ -1165,6 +1377,8 @@ export function Player(): JSX.Element {
   })
   swapMeta.current = {
     others,
+    autoCandidates,
+    detail: payload?.detail ?? null,
     siteId,
     vodId,
     lineIndex,
@@ -1173,61 +1387,135 @@ export function Player(): JSX.Element {
     navigate
   }
 
-  // 从播放页直接换到另一部片时，别把上一部片「已经试过的片源」带过来
+  // 换路由 / 换集 / 自动换源导航：自动换源保留本轮 triedRoutes；手动换路由/换集重新给一次机会，但先把当前线路加入 tried
   useEffect(() => {
-    if (autoSwapNavRef.current) autoSwapNavRef.current = false
-    else triedRef.current.clear()
-  }, [siteId, vodId])
+    clearAutoTimers()
+    const cur = routeKeyOf(siteId, vodId, lineIndex, epIndex)
+    if (autoSwapNavRef.current) {
+      autoSwapNavRef.current = false
+    } else {
+      triedRoutesRef.current.clear()
+      autoTriggeredRef.current.clear()
+      triedRoutesRef.current.add(cur)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [siteId, vodId, lineIndex, epIndex])
 
   const tryAutoSwap = async (reason: string): Promise<boolean> => {
     if (swapLock.current) return false
     const m = swapMeta.current
     swapLock.current = true
-    triedRef.current.add(m.siteId)
+    clearAutoTimers()
+    const curKey = routeKeyOf(m.siteId, m.vodId, m.lineIndex, m.epIndex)
+    triedRoutesRef.current.add(curKey)
+    autoTriggeredRef.current.add(curKey)
     try {
       let list = m.others
       // 详情都没拿到（站整个挂了）时 others 是空的，这里拿历史里的片名现查一遍
       if (!list.length && m.name) {
         try {
           list = await window.api.others(m.siteId, m.vodId, m.name)
+          if (list.length) setOthers(list)
         } catch {
           list = []
         }
       }
-      const pool = list.filter((o) => !triedRef.current.has(o.siteId))
-      if (!pool.length) return false
-      pool.forEach((o) => triedRef.current.add(o.siteId))
+      const built = m.autoCandidates.length
+        ? m.autoCandidates
+        : buildAutoCandidates(m.detail, list, m.siteId, m.vodId, m.lineIndex, m.epIndex)
+      const orderedNow = orderedAutoRef.current.map((x) => x.c)
+      const merged: AutoCandidate[] = []
+      const seen = new Set<string>()
+      const pushCand = (c: AutoCandidate): void => {
+        if (!c || seen.has(c.key)) return
+        if (c.key === curKey || triedRoutesRef.current.has(c.key)) return
+        seen.add(c.key)
+        merged.push(c)
+      }
+      orderedNow.forEach(pushCand)
+      built.forEach(pushCand)
+      const pool = merged
+      if (!pool.length) {
+        setSwapNote('')
+        return false
+      }
       setError('')
       setSwapNote(`${reason}，正在找能播的线路…`)
 
-      // 平板端：先实测谁能播，别一个个跳页试；桌面端没有 pick，退回原来的顺序跳
+      const probe = extraApi().probeSource
+      if (tvMode && probe) {
+        // 前 12 个候选并发 5 实测，谁先通过就切谁；全部失败才把错误显示出来
+        const batch = pool.slice(0, 12)
+        let chosen: AutoCandidate | null = null
+        let finished = false
+        let next = 0
+        let running = 0
+        await new Promise<void>((resolve) => {
+          const launch = (): void => {
+            if (finished) return
+            if (next >= batch.length) {
+              if (running === 0) resolve()
+              return
+            }
+            const c = batch[next++]
+            running += 1
+            void probeCandidateCached(c, probe)
+              .then((info) => {
+                running -= 1
+                if (finished) return
+                if (info.status === 'ok') {
+                  chosen = c
+                  finished = true
+                  resolve()
+                  return
+                }
+                triedRoutesRef.current.add(c.key)
+                launch()
+              })
+              .catch(() => {
+                running -= 1
+                if (!finished) launch()
+              })
+          }
+          for (let i = 0; i < Math.min(5, batch.length); i++) launch()
+          if (!batch.length) resolve()
+        })
+        if (!chosen) {
+          setSwapNote('')
+          return false
+        }
+        navigateToCandidate(chosen)
+        return true
+      }
+
+      // 桌面端 / 没有 probeSource 时保留原来的 pick 或顺序兜底
       const picker = extraApi().pick
       if (picker) {
-        const picked = await picker(pool.slice(0, 12), m.lineIndex, m.epIndex)
+        const picked = await picker(pool.slice(0, 12).map((c) => c.vod), m.lineIndex, m.epIndex)
         if (!picked) {
           setSwapNote('')
           return false
         }
-        setSwapNote(`已切到「${picked.siteName}」`)
-        const q = m.name ? `?n=${encodeURIComponent(m.name)}` : ''
-        rememberForSwitch()
-        autoSwapNavRef.current = true
-        m.navigate(
-          `/play/${encodeURIComponent(picked.siteId)}/${encodeURIComponent(picked.vodId)}/${picked.lineIndex}/${picked.epIndex}${q}`,
-          { replace: true }
-        )
+        const targetKey = routeKeyOf(picked.siteId, picked.vodId, picked.lineIndex, picked.epIndex)
+        triedRoutesRef.current.add(targetKey)
+        const cand: AutoCandidate = {
+          key: targetKey,
+          siteId: picked.siteId,
+          vodId: picked.vodId,
+          siteName: picked.siteName,
+          lineIndex: picked.lineIndex,
+          epIndex: picked.epIndex,
+          lineName: '',
+          vod: pool.find((c) => c.key === targetKey)?.vod ?? pool[0].vod,
+          isSameSite: picked.siteId === m.siteId,
+          order: 0
+        }
+        navigateToCandidate(cand)
         return true
       }
 
       const cand = pool[0]
-      setSwapNote(`${reason}，正在自动切到「${cand.siteName || cand.siteId}」`)
-      const q = m.name ? `?n=${encodeURIComponent(m.name)}` : ''
-      rememberForSwitch()
-      autoSwapNavRef.current = true
-      m.navigate(
-        `/play/${encodeURIComponent(cand.siteId)}/${encodeURIComponent(cand.vodId)}/${m.lineIndex}/${m.epIndex}${q}`,
-        { replace: true }
-      )
+      navigateToCandidate(cand)
       return true
     } catch {
       return false
@@ -1262,7 +1550,7 @@ export function Player(): JSX.Element {
             if (!swapped && alive) setError('片源暂时没返回选集，换个片源试试')
           })
         }
-        // 不在起播时预搜全站片源：进换片源面板时再搜，避免老电视上弹幕与脚本源同时跑崩 Node 运行时
+        // TV 端起播后会预搜同名片源 + 探测前 8 个自动候选；桌面端留在打开换片源面板时再搜
       })
       .catch((e: Error) => {
         if (!alive) return
@@ -1275,6 +1563,169 @@ export function Player(): JSX.Element {
       alive = false
     }
   }, [siteId, vodId, retryTick])
+
+  /* TV 起播候选：当前线路其余线路 + 其它站点，去重取前 8 个；同时后台预搜同名片源 */
+  useEffect(() => {
+    if (!tvMode) {
+      setAutoCandidates([])
+      return
+    }
+    setAutoCandidates([])
+    setAutoProbes({})
+    const d = detail
+    if (!d) return
+    let alive = true
+    const nm = d.name || nameFromUrl
+    const reqKey = `${siteId}|${vodId}|${nm}`
+    const apply = (list: Vod[]): void => {
+      if (!alive) return
+      const cands = buildAutoCandidates(d, list, siteId, vodId, lineIndex, epIndex)
+      setAutoProbes({})
+      setAutoCandidates(cands)
+    }
+    if (others.length) {
+      apply(others)
+      return () => {
+        alive = false
+      }
+    }
+    if (!nm || othersReqRef.current === reqKey) {
+      // 同名片源已经搜过（或正在搜），先用同站其它线路占位；结果回来后会由 deps 里的 others 再触发一次
+      apply([])
+      return () => {
+        alive = false
+      }
+    }
+    othersReqRef.current = reqKey
+    setOthersLoading(true)
+    void window.api
+      .others(siteId, vodId, nm)
+      .then((list) => {
+        if (!alive) return
+        setOthersLoading(false)
+        setOthers(list)
+        apply(list)
+      })
+      .catch(() => {
+        if (!alive) return
+        setOthersLoading(false)
+        apply([])
+      })
+    return () => {
+      alive = false
+    }
+  }, [tvMode, siteId, vodId, lineIndex, epIndex, detail, others, nameFromUrl])
+
+  /* TV 自动候选探测：并发 3 路，每个候选详情→解析→m3u8 首分片 16KB / 直链 2KB，结果缓存 90 秒 */
+  useEffect(() => {
+    if (!tvMode || !autoCandidates.length) return
+    const probe = extraApi().probeSource
+    if (!probe) return
+    let alive = true
+    const queue = [...autoCandidates]
+    const worker = async (): Promise<void> => {
+      for (;;) {
+        if (!alive) return
+        const c = queue.shift()
+        if (!c) return
+        await probeCandidateCached(c, probe)
+      }
+    }
+    void Promise.all(
+      Array.from({ length: Math.min(3, queue.length) }, () => worker())
+    )
+    return () => {
+      alive = false
+    }
+  }, [tvMode, autoCandidates])
+
+  autoCandidatesRef.current = autoCandidates
+  orderedAutoRef.current = orderedAutoCandidates
+
+  const pickGreenUntried = (): AutoCandidate | null => {
+    const r = routeRef.current
+    const cur = routeKeyOf(r.siteId, r.vodId, r.lineIndex, r.epIndex)
+    for (const item of orderedAutoRef.current) {
+      if (item.info?.status !== 'ok') continue
+      if (item.c.key === cur || triedRoutesRef.current.has(item.c.key)) continue
+      return item.c
+    }
+    return null
+  }
+  const autoSwitchToGreen = (cand: AutoCandidate, reason: string): boolean => {
+    if (swapLock.current) return false
+    const r = routeRef.current
+    const cur = routeKeyOf(r.siteId, r.vodId, r.lineIndex, r.epIndex)
+    if (autoTriggeredRef.current.has(cur)) return false
+    swapLock.current = true
+    try {
+      navigateToCandidate(cand, { reason })
+      return true
+    } finally {
+      window.setTimeout(() => {
+        swapLock.current = false
+      }, 0)
+    }
+  }
+
+  /* 起播准备态（未出画面且未报错）且已有未试过的绿色可播候选：3 秒还没出画面就切第一条绿色源 */
+  useEffect(() => {
+    if (!tvMode) return
+    if (startAutoTimerRef.current) {
+      window.clearTimeout(startAutoTimerRef.current)
+      startAutoTimerRef.current = 0
+    }
+    if (started || error) return
+    if (!episode) return
+    const cur = routeKeyOf(siteId, vodId, lineIndex, epIndex)
+    if (autoTriggeredRef.current.has(cur)) return
+    const green = orderedAutoCandidates.find(
+      ({ c, info }) => info?.status === 'ok' && c.key !== cur && !triedRoutesRef.current.has(c.key)
+    )
+    if (!green) return
+    startAutoTimerRef.current = window.setTimeout(() => {
+      startAutoTimerRef.current = 0
+      if (startedRef.current || errorRef.current) return
+      const nowRoute = routeRef.current
+      const nowCur = routeKeyOf(nowRoute.siteId, nowRoute.vodId, nowRoute.lineIndex, nowRoute.epIndex)
+      if (autoTriggeredRef.current.has(nowCur)) return
+      const pick = pickGreenUntried()
+      if (!pick) return
+      autoSwitchToGreen(pick, '起播 3 秒还没出画面')
+    }, 3000)
+    return () => {
+      if (startAutoTimerRef.current) {
+        window.clearTimeout(startAutoTimerRef.current)
+        startAutoTimerRef.current = 0
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tvMode, started, error, episode, orderedAutoCandidates, siteId, vodId, lineIndex, epIndex])
+
+  /* 播放中 waiting/stalled 卡顿：有未试过的绿色可播源时宽限 3 秒，还没恢复就切过去 */
+  const armStallSwitch = (): void => {
+    if (!tvMode) return
+    if (!startedRef.current) return
+    if (stallTimerRef.current) return
+    const a = artRef.current
+    const cur = routeKeyOf(siteId, vodId, lineIndex, epIndex)
+    if (autoTriggeredRef.current.has(cur)) return
+    const green = pickGreenUntried()
+    if (!green) return
+    const stallStartAt = a?.video?.currentTime ?? 0
+    stallTimerRef.current = window.setTimeout(() => {
+      stallTimerRef.current = 0
+      const v = a?.video
+      // 3 秒内恢复了播放（时间往前走）就什么都不做；暂停不算卡顿
+      if (!v || v.paused || v.currentTime > stallStartAt + 0.1) return
+      const nowRoute = routeRef.current
+      const nowCur = routeKeyOf(nowRoute.siteId, nowRoute.vodId, nowRoute.lineIndex, nowRoute.epIndex)
+      if (autoTriggeredRef.current.has(nowCur)) return
+      const pick = pickGreenUntried()
+      if (!pick) return
+      autoSwitchToGreen(pick, '播放卡顿 3 秒')
+    }, 3000)
+  }
 
   /* 换片源面板：在后台并发实测每个候选站点当前集能否播放，以及整条链路耗时 */
   useEffect(() => {
@@ -2057,7 +2508,11 @@ export function Player(): JSX.Element {
     if (Number.isFinite(t) && t > 1) carryRef.current = Math.floor(t)
     pendingSwitchCarry = null
     seekedRef.current = false
-    triedRef.current.clear()
+    clearAutoTimers()
+    triedRoutesRef.current.clear()
+    autoTriggeredRef.current.clear()
+    // 手动刷新重试重新给一次机会，但先把当前线路加进已尝试，避免自动切回刚失败的源
+    triedRoutesRef.current.add(routeKeyOf(siteId, vodId, lineIndex, epIndex))
     swapLock.current = false
     setError('')
     setSwapNote('')
@@ -2470,6 +2925,8 @@ export function Player(): JSX.Element {
       art.on('video:error', () => {
         // HLS 挂载/重连瞬间可能抛出 error 为空的伪事件，先忽略；真正的加载失败会有 MediaError 或 HLS fatal
         if (!art?.video?.error) return
+        clearAutoTimers()
+        autoTriggeredRef.current.clear()
         void tryAutoSwap('本集视频加载失败').then((swapped) => {
           if (!swapped) setError('视频加载失败：地址可能失效、需要 Referer，或者需要解析接口')
         })
@@ -2519,6 +2976,8 @@ export function Player(): JSX.Element {
             armWatchdog()
             return
           }
+          clearAutoTimers()
+          autoTriggeredRef.current.clear()
           void tryAutoSwap('片源一直转圈出不来画面').then((swapped) => {
             if (!swapped && alive) setError('这个源一直加载不出画面，换个片源试试')
           })
@@ -2549,6 +3008,7 @@ export function Player(): JSX.Element {
       // 慢源晚一步出画面时，把之前挂出的「加载不出画面」错误条收掉，别盖着正在播的视频
       const clearPlaybackError = (): void => setError((prev) => (prev ? '' : prev))
 
+      let lastProgress = 0
       art.on('video:playing', () => {
         watchdogGrace = false
         stopWatchdog()
@@ -2557,14 +3017,26 @@ export function Player(): JSX.Element {
         setStarted(true)
         setRefreshing(false)
         clearPlaybackError()
+        lastProgress = art?.video?.currentTime ?? 0
+        resetAutoGuard(true)
       })
-      art.on('video:waiting', markBuffering)
-      art.on('video:stalled', markBuffering)
+      const onBuffering = (): void => {
+        markBuffering()
+        armStallSwitch()
+      }
+      art.on('video:waiting', onBuffering)
+      art.on('video:stalled', onBuffering)
       art.on('video:timeupdate', () => {
         stopWatchdog()
         markPlaying()
         setStarted(true)
-        if (art?.video.currentTime && art.video.currentTime > 0.2) clearPlaybackError()
+        const t = art?.video?.currentTime ?? 0
+        if (t > 0.2) clearPlaybackError()
+        if (t > lastProgress + 0.15) {
+          lastProgress = t
+          // 真正在走画面了：清空本轮自动换源记录，下一次卡顿才重新允许切
+          resetAutoGuard(true)
+        }
       })
       // 有画面了就直接上屏，不用等 playing 事件（有的源第一帧来了不给事件）
       art.on('video:canplay', () => {
@@ -2572,6 +3044,8 @@ export function Player(): JSX.Element {
         if ((art?.video.readyState ?? 0) >= 3) {
           setStarted(true)
           clearPlaybackError()
+          lastProgress = Math.max(lastProgress, art?.video?.currentTime ?? 0)
+          resetAutoGuard(true)
         }
       })
       art.on('video:pause', () => {
@@ -2587,6 +3061,8 @@ export function Player(): JSX.Element {
         if (!alive) return
         if (!r.ok || !r.url) {
           const msg = r.error ?? '这个地址没能解析出可播地址'
+          clearAutoTimers()
+          autoTriggeredRef.current.clear()
           void tryAutoSwap(msg).then((swapped) => {
             if (!swapped && alive) setError(msg)
           })
@@ -2601,6 +3077,8 @@ export function Player(): JSX.Element {
             const msg = c.blocked
               ? '这条线路在本机网络下被封了（换片源可解决）'
               : `这条线路连不上（${c.error ?? '网络异常'}）`
+            clearAutoTimers()
+            autoTriggeredRef.current.clear()
             void tryAutoSwap(msg).then((swapped) => {
               if (!swapped && alive) setError(msg)
             })
@@ -2611,6 +3089,8 @@ export function Player(): JSX.Element {
       })
       .catch((err: Error) => {
         if (!alive) return
+        clearAutoTimers()
+        autoTriggeredRef.current.clear()
         void tryAutoSwap(err.message || '播放地址解析失败').then((swapped) => {
           if (!swapped && alive) setError(err.message)
         })
@@ -2951,6 +3431,7 @@ export function Player(): JSX.Element {
     const enterNav = (): void => {
       tvNavRef.current = true
       document.body.classList.remove('mx-idle')
+      window.dispatchEvent(new Event('mx:player-wake'))
       setTvNav(true)
       focusPreferred()
     }
@@ -2969,6 +3450,8 @@ export function Player(): JSX.Element {
     }
     const onKeyDown = (e: KeyboardEvent): void => {
       if (!isTv()) return
+      // TV 遥控事件在捕获阶段会阻止冒泡，这里主动给闲置计时器续命，免得正在按键时界面自己收起
+      window.dispatchEvent(new Event('mx:player-wake'))
       const t = e.target as HTMLElement | null
       const typing = Boolean(t && /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))
       const code = e.keyCode || e.which || 0
@@ -3076,11 +3559,17 @@ export function Player(): JSX.Element {
       e.preventDefault()
       exitNav()
     }
+    const onTvIdleExit = (): void => {
+      if (overlay()) return
+      exitNav()
+    }
     window.addEventListener('keydown', onKeyDown, true)
     window.addEventListener('mx:back', onBack)
+    window.addEventListener('mx:tv-idle-exit', onTvIdleExit)
     return () => {
       window.removeEventListener('keydown', onKeyDown, true)
       window.removeEventListener('mx:back', onBack)
+      window.removeEventListener('mx:tv-idle-exit', onTvIdleExit)
       clearOk()
     }
   }, [drawer, tab, gearOpen, subPanel, dmPanel, dmFind, skipMenu, dlOpen, lineIndex])
@@ -4036,8 +4525,11 @@ export function Player(): JSX.Element {
               type="button"
               className="pe-retry"
               onClick={() => {
-                // 手动重试等于把自动换源的次数重新算一遍
-                triedRef.current.clear()
+                // 手动重试等于把自动换源的次数重新算一遍，但当前线路仍算已尝试
+                clearAutoTimers()
+                triedRoutesRef.current.clear()
+                autoTriggeredRef.current.clear()
+                triedRoutesRef.current.add(routeKeyOf(siteId, vodId, lineIndex, epIndex))
                 setRetryTick((n) => n + 1)
               }}
             >
@@ -4056,8 +4548,8 @@ export function Player(): JSX.Element {
               </button>
             ) : null}
           </span>
-          {triedRef.current.size > 1 ? (
-            <span className="pe-note">已经自动试过 {triedRef.current.size} 个片源</span>
+          {triedRoutesRef.current.size > 1 ? (
+            <span className="pe-note">已经自动试过 {triedRoutesRef.current.size} 个片源</span>
           ) : null}
         </div>
       ) : null}
