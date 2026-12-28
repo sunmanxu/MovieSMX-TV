@@ -1238,12 +1238,7 @@ export function Player(): JSX.Element {
       stallTimerRef.current = 0
     }
   }
-  const resetAutoGuard = (clearRoutes: boolean): void => {
-    clearAutoTimers()
-    autoTriggeredRef.current.clear()
-    if (clearRoutes) triedRoutesRef.current.clear()
-  }
-  /** 带 90 秒缓存的单个候选实测（详情→解析→m3u8 首分片 16KB / 直链 2KB） */
+    /** 带 90 秒缓存的单个候选实测（详情→解析→m3u8 首分片 16KB / 直链 2KB） */
   const probeCandidateCached = async (c: AutoCandidate, probe: NonNullable<ExtraApi['probeSource']>): Promise<SourceProbeInfo> => {
     const cache = autoProbeCacheRef.current
     const hit = cache.get(c.key)
@@ -1401,12 +1396,27 @@ export function Player(): JSX.Element {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [siteId, vodId, lineIndex, epIndex])
 
+  /** 当前 video 是否真的已经在出画面/走进度：给自动换源做最后一道防误切 */
+  const playbackIsHealthy = (): boolean => {
+    const v = artRef.current?.video
+    if (!v || v.paused || v.ended || v.error) return false
+    return Number.isFinite(v.currentTime) && (v.currentTime > 0.05 || v.readyState >= 3)
+  }
   const tryAutoSwap = async (reason: string): Promise<boolean> => {
     if (swapLock.current) return false
     const m = swapMeta.current
+    const curKey = routeKeyOf(m.siteId, m.vodId, m.lineIndex, m.epIndex)
+    const guardStaleOrPlaying = (): boolean => {
+      const r = routeRef.current
+      if (routeKeyOf(r.siteId, r.vodId, r.lineIndex, r.epIndex) !== curKey) return true
+      if (playbackIsHealthy()) {
+        setSwapNote('')
+        return true
+      }
+      return false
+    }
     swapLock.current = true
     clearAutoTimers()
-    const curKey = routeKeyOf(m.siteId, m.vodId, m.lineIndex, m.epIndex)
     triedRoutesRef.current.add(curKey)
     autoTriggeredRef.current.add(curKey)
     try {
@@ -1439,6 +1449,7 @@ export function Player(): JSX.Element {
         setSwapNote('')
         return false
       }
+      if (guardStaleOrPlaying()) return false
       setError('')
       setSwapNote(`${reason}，正在找能播的线路…`)
 
@@ -1484,7 +1495,8 @@ export function Player(): JSX.Element {
           setSwapNote('')
           return false
         }
-        navigateToCandidate(chosen)
+        if (guardStaleOrPlaying()) return false
+        navigateToCandidate(chosen as AutoCandidate)
         return true
       }
 
@@ -1496,6 +1508,7 @@ export function Player(): JSX.Element {
           setSwapNote('')
           return false
         }
+        if (guardStaleOrPlaying()) return false
         const targetKey = routeKeyOf(picked.siteId, picked.vodId, picked.lineIndex, picked.epIndex)
         triedRoutesRef.current.add(targetKey)
         const cand: AutoCandidate = {
@@ -1515,6 +1528,7 @@ export function Player(): JSX.Element {
       }
 
       const cand = pool[0]
+      if (guardStaleOrPlaying()) return false
       navigateToCandidate(cand)
       return true
     } catch {
@@ -1686,6 +1700,14 @@ export function Player(): JSX.Element {
     startAutoTimerRef.current = window.setTimeout(() => {
       startAutoTimerRef.current = 0
       if (startedRef.current || errorRef.current) return
+      // React 的 started 状态可能比真实画面晚一拍：直接看 video 是否已经出画面，避免刚播起来就被切走
+      const vNow = artRef.current?.video
+      if (
+        playbackIsHealthy() ||
+        (vNow && !vNow.paused && !vNow.ended && !vNow.error && vNow.readyState >= 2)
+      ) {
+        return
+      }
       const nowRoute = routeRef.current
       const nowCur = routeKeyOf(nowRoute.siteId, nowRoute.vodId, nowRoute.lineIndex, nowRoute.epIndex)
       if (autoTriggeredRef.current.has(nowCur)) return
@@ -1708,23 +1730,25 @@ export function Player(): JSX.Element {
     if (!startedRef.current) return
     if (stallTimerRef.current) return
     const a = artRef.current
-    const cur = routeKeyOf(siteId, vodId, lineIndex, epIndex)
+    if (!a?.video || a.video.paused || a.video.ended) return
+    const r = routeRef.current
+    const cur = routeKeyOf(r.siteId, r.vodId, r.lineIndex, r.epIndex)
     if (autoTriggeredRef.current.has(cur)) return
     const green = pickGreenUntried()
     if (!green) return
-    const stallStartAt = a?.video?.currentTime ?? 0
+    const stallStartAt = a.video.currentTime ?? 0
+    // 已经出过画面、正常播放中的源，缓冲宽限放宽到 20 秒，别因为短暂缓冲被误判直接切走
     stallTimerRef.current = window.setTimeout(() => {
       stallTimerRef.current = 0
       const v = a?.video
-      // 3 秒内恢复了播放（时间往前走）就什么都不做；暂停不算卡顿
-      if (!v || v.paused || v.currentTime > stallStartAt + 0.1) return
+      if (!v || v.paused || v.ended || v.currentTime > stallStartAt + 0.25) return
       const nowRoute = routeRef.current
       const nowCur = routeKeyOf(nowRoute.siteId, nowRoute.vodId, nowRoute.lineIndex, nowRoute.epIndex)
       if (autoTriggeredRef.current.has(nowCur)) return
       const pick = pickGreenUntried()
       if (!pick) return
-      autoSwitchToGreen(pick, '播放卡顿 3 秒')
-    }, 3000)
+      autoSwitchToGreen(pick, '播放卡顿 20 秒')
+    }, 20000)
   }
 
   /* 换片源面板：在后台并发实测每个候选站点当前集能否播放，以及整条链路耗时 */
@@ -2667,6 +2691,9 @@ export function Player(): JSX.Element {
                 m3u8: hlsLoader(
                   referer,
                   (reason) => {
+                    if (!alive || art !== artRef.current) return
+                    // HLS 后续分片报错但缓冲还够、画面仍在正常播放时，不要立刻打断换源
+                    if (playbackIsHealthy()) return
                     void tryAutoSwap(reason)
                   },
                   { bufferSec: settingsRef.current.bufferSec, local: localNode, decodeMode: settingsRef.current.decodeMode ?? 'hw' }
@@ -2923,12 +2950,13 @@ export function Player(): JSX.Element {
       art.on('video:timeupdate', () => save())
       art.on('video:pause', () => save(true))
       art.on('video:error', () => {
+        if (!alive || art !== artRef.current) return
         // HLS 挂载/重连瞬间可能抛出 error 为空的伪事件，先忽略；真正的加载失败会有 MediaError 或 HLS fatal
         if (!art?.video?.error) return
         clearAutoTimers()
         autoTriggeredRef.current.clear()
         void tryAutoSwap('本集视频加载失败').then((swapped) => {
-          if (!swapped) setError('视频加载失败：地址可能失效、需要 Referer，或者需要解析接口')
+          if (!swapped && alive) setError('视频加载失败：地址可能失效、需要 Referer，或者需要解析接口')
         })
       })
       art.on('volumeChange', () => {
@@ -2969,8 +2997,9 @@ export function Player(): JSX.Element {
         stopWatchdog()
         watchdogRef.current = window.setTimeout(() => {
           watchdogRef.current = 0
+          if (!alive || art !== artRef.current) return
           const v = art?.video
-          if (!v || v.readyState >= 3 || v.currentTime > 0.5) return
+          if (!v || v.readyState >= 3 || (Number.isFinite(v.currentTime) && v.currentTime > 0.5)) return
           if (!watchdogGrace && v.readyState >= 1) {
             watchdogGrace = true
             armWatchdog()
@@ -3013,12 +3042,15 @@ export function Player(): JSX.Element {
         watchdogGrace = false
         stopWatchdog()
         clearBuffering()
+        if (stallTimerRef.current) {
+          window.clearTimeout(stallTimerRef.current)
+          stallTimerRef.current = 0
+        }
         markPlaying()
         setStarted(true)
         setRefreshing(false)
         clearPlaybackError()
         lastProgress = art?.video?.currentTime ?? 0
-        resetAutoGuard(true)
       })
       const onBuffering = (): void => {
         markBuffering()
@@ -3034,8 +3066,12 @@ export function Player(): JSX.Element {
         if (t > 0.2) clearPlaybackError()
         if (t > lastProgress + 0.15) {
           lastProgress = t
-          // 真正在走画面了：清空本轮自动换源记录，下一次卡顿才重新允许切
-          resetAutoGuard(true)
+          // 画面在往前走，取消还没到点的卡顿报警；但不要清空已自动试过的片源记录，
+          // 否则换源后播两秒又卡，会把刚离开的源重新当候选，来回反复切。
+          if (stallTimerRef.current) {
+            window.clearTimeout(stallTimerRef.current)
+            stallTimerRef.current = 0
+          }
         }
       })
       // 有画面了就直接上屏，不用等 playing 事件（有的源第一帧来了不给事件）
@@ -3045,7 +3081,10 @@ export function Player(): JSX.Element {
           setStarted(true)
           clearPlaybackError()
           lastProgress = Math.max(lastProgress, art?.video?.currentTime ?? 0)
-          resetAutoGuard(true)
+          if (stallTimerRef.current) {
+            window.clearTimeout(stallTimerRef.current)
+            stallTimerRef.current = 0
+          }
         }
       })
       art.on('video:pause', () => {
