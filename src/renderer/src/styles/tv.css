@@ -2288,24 +2288,45 @@ html.tv-mode .tv-dock-searchbar input[data-tv-focus]:focus {
 
 .tv-settings-page {
   max-width: none;
-  min-height: 100%;
-  height: auto;
+  /* 设置页固定占满一屏，卡片不再随订阅列表变高被撑出屏幕外 */
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
+  padding-top: calc(var(--tv-header) + clamp(8px, 1.2vh, 16px));
+  padding-bottom: clamp(8px, 1.4vh, 18px);
+}
+
+.tv-settings-page .tv-page-head {
+  flex: none;
+  align-items: center;
+  margin-bottom: clamp(8px, 1.2vh, 14px);
+}
+
+.tv-settings-page .tv-eyebrow {
+  margin-bottom: 2px;
+  font-size: clamp(10px, 0.75vw, 13px);
+  letter-spacing: 0.5px;
+}
+
+.tv-settings-page .tv-page-head h1 {
+  font-size: clamp(22px, 1.9vw, 34px);
 }
 
 .tv-settings-grid {
-  flex: none;
+  flex: 1 1 auto;
+  min-height: 0;
   display: grid;
   grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.08fr);
-  grid-template-rows: none;
-  gap: clamp(14px, 1.3vw, 22px);
+  grid-template-rows: auto auto minmax(0, 1fr);
+  gap: clamp(10px, 1.2vh, 16px) clamp(14px, 1.3vw, 22px);
   align-items: start;
 }
 
 .tv-settings-section {
   margin-bottom: 0;
-  padding: clamp(14px, 1.7vh, 22px) clamp(14px, 1.5vw, 24px);
+  padding: clamp(10px, 1.4vh, 18px) clamp(14px, 1.4vw, 22px);
   border-radius: 16px;
   background: rgba(255, 255, 255, 0.04);
   border: 1px solid var(--tv-line);
@@ -2327,8 +2348,16 @@ html.tv-mode .tv-dock-searchbar input[data-tv-focus]:focus {
   align-self: stretch;
   display: flex;
   flex-direction: column;
-  min-height: auto;
-  overflow: visible;
+  min-height: 0;
+  max-height: 100%;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: none;
+  scroll-padding-bottom: 8px;
+}
+
+.tv-settings-subs::-webkit-scrollbar {
+  display: none;
 }
 
 .tv-settings-subs .tv-sub-list {
@@ -2338,12 +2367,19 @@ html.tv-mode .tv-dock-searchbar input[data-tv-focus]:focus {
 }
 
 .tv-settings-about {
-  grid-column: 1 / -1;
-  grid-row: 4;
+  grid-column: 1;
+  grid-row: 3;
+  align-self: end;
+}
+
+.tv-settings-play,
+.tv-settings-tmdb,
+.tv-settings-about {
+  width: 100%;
 }
 
 .tv-settings-section .tv-section-head span {
-  font-size: clamp(15px, 1.14vw, 22px);
+  font-size: clamp(14px, 1vw, 19px);
   font-weight: 700;
 }
 
@@ -2351,8 +2387,8 @@ html.tv-mode .tv-dock-searchbar input[data-tv-focus]:focus {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 20px;
-  padding: 10px 0;
+  gap: 16px;
+  padding: clamp(5px, 0.8vh, 9px) 0;
   border-top: 1px solid rgba(255, 255, 255, 0.07);
 }
 
@@ -2362,14 +2398,16 @@ html.tv-mode .tv-dock-searchbar input[data-tv-focus]:focus {
 
 .tv-setting-row b {
   display: block;
-  font-size: clamp(13px, 0.98vw, 19px);
+  font-size: clamp(12px, 0.9vw, 17px);
+  line-height: 1.25;
 }
 
 .tv-setting-row small {
   display: block;
-  margin-top: 2px;
+  margin-top: 1px;
   color: var(--tv-muted);
-  font-size: clamp(11px, 0.82vw, 15px);
+  font-size: clamp(10px, 0.76vw, 14px);
+  line-height: 1.35;
 }
 
 .tv-toggle {
@@ -2443,6 +2481,86 @@ html.tv-mode .tv-dock-searchbar input[data-tv-focus]:focus {
 
 .tv-qr-field.has-value {
   color: #e2e8f0;
+}
+
+/* 设置页收紧：两列都卡在一屏内，右侧订阅卡内容区内部滚动，左侧卡片不再被撑出屏幕 */
+.tv-settings-page .tv-qr-field,
+.tv-settings-page .tv-btn.small {
+  min-height: clamp(30px, 3.8vh, 42px);
+  font-size: clamp(10px, 0.78vw, 14px);
+}
+
+.tv-settings-page .tv-sub-add {
+  margin-bottom: 4px;
+}
+
+.tv-settings-tmdb .tv-sub-add {
+  margin-bottom: 0;
+}
+
+.tv-settings-subs .tv-sub-row {
+  padding: 4px 10px;
+}
+
+.tv-settings-subs .tv-sub-guide {
+  margin-top: 4px;
+  padding: 6px 10px;
+  flex: none;
+}
+
+.tv-settings-subs .tv-sub-guide > div > b {
+  font-size: clamp(12px, 0.86vw, 15px);
+}
+
+.tv-settings-subs .tv-sub-guide p {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  margin: 2px 0 6px;
+  font-size: clamp(10px, 0.72vw, 12px);
+  line-height: 1.4;
+}
+
+.tv-settings-subs .tv-sub-guide-steps {
+  gap: 4px 6px;
+}
+
+.tv-settings-subs .tv-sub-guide-steps span {
+  padding: 2px 6px;
+  font-size: clamp(10px, 0.72vw, 12px);
+  line-height: 1.35;
+}
+
+.tv-settings-subs .tv-sub-guide-steps i {
+  width: 14px;
+  height: 14px;
+  font-size: 9px;
+}
+
+.tv-settings-page .tv-settings-about {
+  padding: 8px 14px;
+}
+
+.tv-settings-page .tv-settings-about .tv-section-head {
+  margin-bottom: 2px;
+}
+
+.tv-settings-page .tv-about-line {
+  gap: 10px;
+  font-size: clamp(10px, 0.8vw, 14px);
+}
+
+.tv-settings-page .tv-settings-tmdb .tv-setting-row {
+  padding-top: 4px;
+  padding-bottom: 4px;
+}
+
+.tv-settings-page .tv-settings-tmdb .tv-setting-row small {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 
 .tv-qr-field-wide {
