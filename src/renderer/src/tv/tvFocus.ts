@@ -1,9 +1,5 @@
 import { useEffect } from 'react'
-import {
-  beginTvFocusRingScrollTrack,
-  endTvFocusRingScrollTrack,
-  syncTvFocusRing
-} from './tvFocusRing'
+import { syncTvFocusRing } from './tvFocusRing'
 
 const FOCUS_SELECTOR = '[data-tv-focus]'
 const ARROWS = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'])
@@ -38,6 +34,17 @@ function collect(scope: ParentNode, selector = FOCUS_SELECTOR, exclude?: string)
   return out
 }
 
+function firstVisible(scope: ParentNode, selector: string): HTMLElement | null {
+  const list = scope.querySelectorAll<HTMLElement>(selector)
+  for (let i = 0; i < list.length; i++) {
+    const el = list[i]
+    if (el.hasAttribute('disabled') || el.getAttribute('aria-hidden') === 'true') continue
+    const r = el.getBoundingClientRect()
+    if (r.width >= 2 && r.height >= 2) return el
+  }
+  return null
+}
+
 function findActive(list: FocusItem[], active: HTMLElement | null): FocusItem | null {
   if (!active) return null
   for (let i = 0; i < list.length; i++) {
@@ -66,8 +73,10 @@ function pick(from: FocusItem, list: FocusItem[], dir: Direction): FocusItem | n
     const aligned = horizontal
       ? Math.abs(dy) < Math.max(a.h, b.h) * 0.55
       : Math.abs(dx) < Math.max(a.w, b.w) * 0.55
-    // 同一行/同一列优先；横向跨行时罚分更重，避免输入框右边跳到顶部导航
-    const score = primary + secondary * (aligned ? 0.12 : horizontal ? 4.5 : 2.6)
+    // 左右移动只认同一行的目标：到行尾继续按右键不跨到下一行/远处区域，避免快速连按时跳格
+    if (horizontal && !aligned) continue
+    // 同一行/同一列优先；竖向跨列时按偏斜距离罚分，避免跳到很远的对角卡片
+    const score = primary + secondary * (aligned ? 0.12 : 2.6)
     if (score < bestScore) {
       bestScore = score
       best = b
@@ -76,108 +85,108 @@ function pick(from: FocusItem, list: FocusItem[], dir: Direction): FocusItem | n
   return best
 }
 
+/** 缓存祖先滚动属性：同一 DOM 节点在一次会话里 overflow 很少变化，避免每次方向键都 getComputedStyle */
+const SCROLL_INFO = new WeakMap<Element, { oy: string; ox: string }>()
+function getScrollInfo(p: Element): { oy: string; ox: string } {
+  let info = SCROLL_INFO.get(p)
+  if (!info) {
+    const cs = getComputedStyle(p)
+    info = { oy: cs.overflowY, ox: cs.overflowX }
+    SCROLL_INFO.set(p, info)
+  }
+  return info
+}
+
+let cachedHeaderH = 0
+function headerHeight(): number {
+  if (cachedHeaderH > 0) return cachedHeaderH
+  cachedHeaderH = document.querySelector<HTMLElement>('.tv-header')?.getBoundingClientRect().height ?? 58
+  return cachedHeaderH
+}
+
 interface ScrollJob {
   el: HTMLElement
   top: number
   left: number | null
 }
 
-let mainScrollRaf = 0
-let mainScrollToken = 0
-let mainScrollActive = false
-
-/** 取消进行中的主容器纵向平滑滚动（切页/卸载时调用，避免旧动画拖走新页面） */
-export function cancelMainScrollAnim(): void {
-  if (!mainScrollActive) return
-  mainScrollActive = false
-  mainScrollToken++
-  if (mainScrollRaf) {
-    window.cancelAnimationFrame(mainScrollRaf)
-    mainScrollRaf = 0
-  }
-  endTvFocusRingScrollTrack()
-}
-
 /**
- * 主滚动容器（.tv-main）的纵向滚动：短缓动动画。
- * 之前卡片/泳道多、整页每次滚动重绘约 40ms，逐帧 rAF 写 scrollTop 会卡；
- * 现在泳道虚拟化 + 卡片放大后内容少了很多，真机实测 rAF 滚动约 26 帧/300ms、仅 2 帧掉到 33ms，
- * 所以恢复短缓动上移，让切行时卡片上移更丝滑；横向泳道与弹窗等嵌套滚动仍即时定位。
- * 动画期间焦点框挂在滚动内容层里随内容滚动，不逐帧读布局/改 transform，避免旧 WebView 掉帧。
+ * 应用滚动位置：
+ * - 屏幕级页面滚动（.tv-main）、泳道/竖版轨道等大面积滚动走浏览器原生 smooth 滚动，焦点跨行时画面平滑滑过去而不是瞬移；
+ *   浏览器原生 smooth 滚动由合成线程驱动，比早先 JS rAF 逐帧写 scrollTop 流畅得多。
+ * - 弹窗/小面板等小范围滚动保持即时定位，避免发虚。
  */
-function animateMainScroll(el: HTMLElement, wantTop: number): boolean {
-  const maxTop = Math.max(0, el.scrollHeight - el.clientHeight)
-  const targetTop = Math.max(0, Math.min(maxTop, wantTop))
-  const startTop = el.scrollTop
-  const delta = targetTop - startTop
-  cancelMainScrollAnim()
-  if (Math.abs(delta) < 1) return false
-  const token = ++mainScrollToken
-  mainScrollActive = true
-  const dur = Math.min(420, Math.max(190, 110 + Math.abs(delta) * 0.4))
-  const start = performance.now()
-  beginTvFocusRingScrollTrack()
-  const step = (now: number): void => {
-    if (token !== mainScrollToken) return
-    const t = Math.min(1, Math.max(0, (now - start) / dur))
-    // 缓出二次曲线：起步轻快、收尾缓，切行不会一帧弹到位
-    const e = 1 - (1 - t) * (1 - t)
-    el.scrollTop = t >= 1 ? targetTop : startTop + delta * e
-    if (t < 1) {
-      mainScrollRaf = window.requestAnimationFrame(step)
-    } else {
-      mainScrollRaf = 0
-      mainScrollActive = false
-      endTvFocusRingScrollTrack()
-    }
+function scrollToSmooth(
+  el: HTMLElement,
+  top: number,
+  left: number | null
+): boolean {
+  const currentTop = el.scrollTop
+  const currentLeft = el.scrollLeft
+  const dTop = Math.abs(top - currentTop)
+  const dLeft = left == null ? 0 : Math.abs(left - currentLeft)
+  if (dTop < 2 && dLeft < 2) return true
+  const bigArea =
+    el.classList.contains('tv-main') ||
+    el.classList.contains('tv-lane-row') ||
+    el.classList.contains('ipc-track')
+  if (!bigArea || typeof el.scrollTo !== 'function') return false
+  try {
+    el.scrollTo({
+      top,
+      left: left == null ? currentLeft : left,
+      behavior: 'smooth'
+    })
+    return true
+  } catch {
+    return false
   }
-  mainScrollRaf = window.requestAnimationFrame(step)
-  return true
 }
 
-function applyScrollJobs(jobs: ScrollJob[]): boolean {
-  let mainAnimated = false
+function applyScrollJobs(jobs: ScrollJob[]): void {
   for (const job of jobs) {
     const maxLeft = Math.max(0, job.el.scrollWidth - job.el.clientWidth)
     const maxTop = Math.max(0, job.el.scrollHeight - job.el.clientHeight)
-    if (job.el.classList.contains('tv-main')) {
-      if (animateMainScroll(job.el, job.top)) mainAnimated = true
-      if (job.left != null) job.el.scrollLeft = Math.max(0, Math.min(maxLeft, job.left))
-      continue
-    }
-    job.el.scrollTop = Math.max(0, Math.min(maxTop, job.top))
-    if (job.left != null) job.el.scrollLeft = Math.max(0, Math.min(maxLeft, job.left))
+    const nextTop = Math.max(0, Math.min(maxTop, job.top))
+    const nextLeft = job.left == null ? null : Math.max(0, Math.min(maxLeft, job.left))
+    if (scrollToSmooth(job.el, nextTop, nextLeft)) continue
+    job.el.scrollTop = nextTop
+    if (nextLeft != null) job.el.scrollLeft = nextLeft
   }
-  return mainAnimated
 }
 
 function focusEl(el: HTMLElement): void {
-  el.focus({ preventScroll: true })
   const main = el.closest<HTMLElement>('.tv-main')
-  // 焦点回到顶栏等主内容区外的元素时，停掉还在进行的切行滚动
-  if (!main) cancelMainScrollAnim()
-  // 首页顶部 Hero 区的按钮（立即播放/换一换/播放等）：只要焦点回到这里，整页直接顶置
+  // 首页顶部 Hero 区的按钮（立即播放/换一换/播放等）：只要焦点回到这里，整页平滑回到顶置
   if (main && el.closest('.tv-hero')) {
-    const animated = applyScrollJobs([{ el: main, top: 0, left: null }])
-    if (!animated) syncTvFocusRing()
+    if (Math.abs(main.scrollTop) > 1) {
+      if (!scrollToSmooth(main, 0, null)) main.scrollTop = 0
+    }
+    el.focus({ preventScroll: true })
+    syncTvFocusRing()
     return
   }
-  const headerH = document.querySelector<HTMLElement>('.tv-header')?.getBoundingClientRect().height ?? 58
+  const headerH = headerHeight()
   const er = el.getBoundingClientRect()
   const jobs: ScrollJob[] = []
   let p = el.parentElement
-  let moved = false
   while (p && p !== document.body) {
-    const cs = getComputedStyle(p)
-    const oy = cs.overflowY
-    const ox = cs.overflowX
+    const isMain = p === main
+    const info = getScrollInfo(p)
+    const canY = (info.oy === 'auto' || info.oy === 'scroll') && p.scrollHeight > p.clientHeight + 1
+    const canX = (info.ox === 'auto' || info.ox === 'scroll') && p.scrollWidth > p.clientWidth + 1
+    // 绝大多数祖先不是滚动容器，直接跳过，不再为每个祖先读取 boundingClientRect
+    if (!canY && !canX) {
+      if (isMain) break
+      p = p.parentElement
+      continue
+    }
     const pr = p.getBoundingClientRect()
     let nextTop = p.scrollTop
     let nextLeft: number | null = null
     let changed = false
     // 纵向：支持页面主滚动容器与搜索右侧、设置列表、抽屉/弹窗等嵌套滚动容器
-    if ((oy === 'auto' || oy === 'scroll') && p.scrollHeight > p.clientHeight + 1) {
-      const isMain = p === main
+    if (canY) {
       const topPad = isMain ? headerH + 12 : 8
       const bottomPad = isMain ? 16 : 8
       const contentTop = er.top - pr.top + p.scrollTop
@@ -193,7 +202,7 @@ function focusEl(el: HTMLElement): void {
       }
     }
     // 横向：泳道/选集轨道内部滚动即时定位
-    if ((ox === 'auto' || ox === 'scroll') && p.scrollWidth > p.clientWidth + 1) {
+    if (canX) {
       const pad = 10
       const contentLeft = er.left - pr.left + p.scrollLeft
       const contentRight = contentLeft + er.width
@@ -207,20 +216,14 @@ function focusEl(el: HTMLElement): void {
         changed = true
       }
     }
-    if (changed) {
-      jobs.push({ el: p, top: nextTop, left: nextLeft })
-      moved = true
-    }
+    if (changed) jobs.push({ el: p, top: nextTop, left: nextLeft })
+    if (isMain) break
     p = p.parentElement
   }
-  let mainAnimated = false
-  if (jobs.length) mainAnimated = applyScrollJobs(jobs)
-  if (!moved && !main) {
-    el.scrollIntoView({ block: 'nearest', inline: 'nearest' })
-  }
-  // 主容器还没开始滚动动画时同步一次，悬浮焦点框和元素位置同帧到位；
-  // 正在做纵向缓动时由动画每帧平移跟踪，这里不重复读布局。
-  if (!mainAnimated) syncTvFocusRing()
+  if (jobs.length) applyScrollJobs(jobs)
+  // 先滚动再聚焦：focusin 触发的焦点环同步直接读取滚动后的最终坐标，省掉一次画布重定位
+  el.focus({ preventScroll: true })
+  syncTvFocusRing()
 }
 
 /** 供播放页等自定义页面复用的页内焦点移动：按几何方向在当前作用域内找下一项 */
@@ -269,6 +272,39 @@ export function focusInScope(
   return true
 }
 
+function focusFirstInMain(mainRoot: ParentNode): boolean {
+  // 优先选当前视口内真正可见的焦点项：页面滚动后焦点意外丢失时，不能又跳回屏幕外的 Hero 立即播放
+  const vw = window.innerWidth
+  const vh = window.innerHeight
+  const preferred = mainRoot.querySelectorAll<HTMLElement>('[data-tv-default]')
+  for (let i = 0; i < preferred.length; i++) {
+    const el = preferred[i]
+    if (el.hasAttribute('disabled') || el.getAttribute('aria-hidden') === 'true') continue
+    const r = el.getBoundingClientRect()
+    if (r.width >= 2 && r.height >= 2 && r.bottom > 0 && r.top < vh && r.right > 0 && r.left < vw) {
+      focusEl(el)
+      return true
+    }
+  }
+  const list = mainRoot.querySelectorAll<HTMLElement>(FOCUS_SELECTOR)
+  let fallback: HTMLElement | null = null
+  for (let i = 0; i < list.length; i++) {
+    const el = list[i]
+    if (el.hasAttribute('disabled') || el.getAttribute('aria-hidden') === 'true') continue
+    const r = el.getBoundingClientRect()
+    if (r.width < 2 || r.height < 2) continue
+    if (r.bottom > 0 && r.top < vh && r.right > 0 && r.left < vw) {
+      focusEl(el)
+      return true
+    }
+    if (!fallback) fallback = el
+  }
+  const el = fallback ?? firstVisible(mainRoot, '[data-tv-default]') ?? firstVisible(mainRoot, FOCUS_SELECTOR)
+  if (!el) return false
+  focusEl(el)
+  return true
+}
+
 function moveFocus(dir: Direction): boolean {
   const modal = document.querySelector<HTMLElement>('.tv-modal')
   if (modal) {
@@ -287,88 +323,88 @@ function moveFocus(dir: Direction): boolean {
     return true
   }
 
-  const all = collect(document)
-  if (!all.length) return false
-  const active = document.activeElement instanceof HTMLElement ? document.activeElement : null
-  const activeItem = findActive(all, active)
-  if (!activeItem) {
-    const preferred =
-      all.find((it) => it.el.closest('.tv-main') && it.el.hasAttribute('data-tv-default')) ??
-      all.find((it) => it.el.closest('.tv-main')) ??
-      all.find((it) => it.el.hasAttribute('data-tv-default')) ??
-      all[0]
-    focusEl(preferred.el)
-    return true
-  }
-
   const headerRoot = document.querySelector<HTMLElement>('.tv-header')
   const mainRoot = document.querySelector<HTMLElement>('.tv-main')
-  const inHeader = Boolean(headerRoot && headerRoot.contains(activeItem.el))
-  const inMain = Boolean(mainRoot && mainRoot.contains(activeItem.el))
-  const headerList = headerRoot ? all.filter((it) => headerRoot.contains(it.el)) : []
-  const mainList = mainRoot ? all.filter((it) => mainRoot.contains(it.el)) : []
+  const active = document.activeElement instanceof HTMLElement ? document.activeElement : null
+  const inHeader = Boolean(active && headerRoot && headerRoot.contains(active))
+  const inMain = Boolean(active && mainRoot && mainRoot.contains(active))
 
-  if (inMain) {
-    // 内容区优先只在内容区里找；找不到才允许向上回到顶栏，避免顶栏/品牌抢走垂直焦点
+  if (inMain && mainRoot && active) {
+    // 内容区只扫描内容区，不再每次按键都全页 collect + 每个焦点读 boundingClientRect
+    const mainList = collect(mainRoot)
+    const activeItem = findActive(mainList, active)
+    if (!activeItem) return focusFirstInMain(mainRoot)
     const best = pick(activeItem, mainList, dir)
     if (best) {
       focusEl(best.el)
       return true
     }
-    if (dir === 'up') {
+    // 内容区向下/横向找不到时不再跨列跳回上方；只有向上到顶才交给顶栏
+    if (dir === 'up' && headerRoot) {
+      const headerList = collect(headerRoot)
       const headerBest = pick(activeItem, headerList, dir)
       if (headerBest) {
         focusEl(headerBest.el)
         return true
       }
     }
-    if (dir === 'down' && activeItem.el.closest('.tv-settings-page')) {
-      const idx = mainList.findIndex((it) => it.el === activeItem.el)
-      if (idx >= 0 && idx < mainList.length - 1) {
-        focusEl(mainList[idx + 1].el)
-        return true
-      }
-    }
     return false
   }
 
-  if (inHeader) {
+  if (inHeader && headerRoot && active) {
     if (dir === 'down') {
-      const target =
-        mainList.find((it) => it.el.hasAttribute('data-tv-default')) ?? mainList[0] ?? null
-      if (target) {
-        focusEl(target.el)
-        return true
+      if (mainRoot) {
+        const target =
+          firstVisible(mainRoot, '[data-tv-default]') ??
+          firstVisible(mainRoot, FOCUS_SELECTOR)
+        if (target) {
+          focusEl(target)
+          return true
+        }
       }
       return false
     }
+    const headerList = collect(headerRoot)
+    const activeItem = findActive(headerList, active)
+    if (!activeItem) return false
     const best = pick(activeItem, headerList, dir)
     if (!best) return false
     focusEl(best.el)
     return true
   }
 
-  const best = pick(activeItem, all, dir)
-  if (!best) return false
-  focusEl(best.el)
-  return true
+  // 焦点不在顶栏也不在内容区（例如初始状态）：优先落到内容区默认项
+  if (mainRoot && focusFirstInMain(mainRoot)) return true
+  if (headerRoot) {
+    const target = firstVisible(headerRoot, FOCUS_SELECTOR)
+    if (target) {
+      focusEl(target)
+      return true
+    }
+  }
+  return false
 }
 
 export function focusFirstTv(preferDefault = true): void {
-  window.setTimeout(() => {
-    const list = collect(document)
-    if (!list.length) return
+  const run = (): void => {
+    const mainRoot = document.querySelector<HTMLElement>('.tv-main')
+    if (!mainRoot) return
     const active = document.activeElement instanceof HTMLElement ? document.activeElement : null
-    // 从顶栏切页时焦点还停在导航按钮上，需要把焦点带进新页面；已在页面内容内则不抢焦点
-    const activeInHeader = Boolean(active?.closest('.tv-header'))
-    if (active && list.some((it) => it.el === active) && !activeInHeader) return
-    const defaults = preferDefault ? list.filter((it) => it.el.hasAttribute('data-tv-default')) : []
-    const mainDefault = defaults.find((it) => it.el.closest('.tv-main'))
-    const fallbackMain = list.find((it) => it.el.closest('.tv-main'))
-    const el = mainDefault ?? defaults[0] ?? fallbackMain ?? list[0]
-    if (!el) return
-    focusEl(el.el)
-  }, 60)
+    // 只有焦点已经在内容区里且可见才保留；焦点还在顶栏或页面刚挂载时把焦点带进新页面
+    if (active && mainRoot.contains(active) && active.hasAttribute('data-tv-focus')) {
+      const r = active.getBoundingClientRect()
+      if (r.width >= 2 && r.height >= 2) return
+    }
+    const el = preferDefault
+      ? firstVisible(mainRoot, '[data-tv-default]') ?? firstVisible(mainRoot, FOCUS_SELECTOR)
+      : firstVisible(mainRoot, FOCUS_SELECTOR)
+    if (el) focusEl(el)
+  }
+  if (typeof window.requestAnimationFrame === 'function') {
+    window.requestAnimationFrame(run)
+  } else {
+    window.setTimeout(run, 0)
+  }
 }
 
 /**
@@ -377,6 +413,9 @@ export function focusFirstTv(preferDefault = true): void {
  */
 export function useTvRemote(): void {
   useEffect(() => {
+    const onResize = (): void => {
+      cachedHeaderH = 0
+    }
     const onKey = (e: KeyboardEvent): void => {
       if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return
       if (document.querySelector('.player-page, .tv-live-player')) return
@@ -405,14 +444,16 @@ export function useTvRemote(): void {
       }
       if (!ARROWS.has(e.key)) return
       const dir = e.key.replace('Arrow', '').toLowerCase() as Direction
-      if (moveFocus(dir)) e.preventDefault()
+      moveFocus(dir)
+      // TV 方向键始终由自定义焦点系统消费：即使当前方向没有下一个目标，也不能把事件交给 WebView，
+      // 否则原生焦点会落到可滚动的 .tv-lane-row 上，整行大卡片被焦点框圈住
+      e.preventDefault()
     }
     window.addEventListener('keydown', onKey)
-    window.addEventListener('hashchange', cancelMainScrollAnim)
+    window.addEventListener('resize', onResize)
     return () => {
       window.removeEventListener('keydown', onKey)
-      window.removeEventListener('hashchange', cancelMainScrollAnim)
-      cancelMainScrollAnim()
+      window.removeEventListener('resize', onResize)
     }
   }, [])
 }

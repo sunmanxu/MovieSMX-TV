@@ -36,7 +36,7 @@ const initial: State = {
     danmakuTop: 8,
     danmakuFontSize: 20,
     danmakuLineGap: 2,
-    danmakuSpeed: 150,
+    danmakuSpeed: 100,
     danmakuNoOverlap: true,
     followNotify: true,
     followInterval: 30

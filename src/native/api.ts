@@ -1,5 +1,5 @@
 import type { CatFilter } from '@shared/catfilter'
-import type { AppSettings, CatKey, DoubanCardRef, DoubanStatus, FavoriteItem, HistoryItem, Vod, VodBundle } from '@shared/types'
+import type { AppSettings, CatKey, DanmakuFetchOptions, DoubanCardRef, DoubanStatus, FavoriteItem, HistoryItem, Vod, VodBundle } from '@shared/types'
 import * as svc from './service'
 import { saf } from './saf'
 import { appInfo, getSettings, setSettings, settingsStore, subsStore } from './stores'
@@ -118,8 +118,12 @@ function buildApi(): Window['api'] {
     others: async (siteId: string, vodId: string, name: string) =>
       svc.otherSources(siteId, vodId, name),
 
-    danmaku: async (name: string, epLabel: string, epIndex: number) =>
-      fetchDanmaku(name, epLabel, epIndex),
+    danmaku: async (
+      name: string,
+      epLabel: string,
+      epIndex: number,
+      options?: DanmakuFetchOptions
+    ) => fetchDanmaku(name, epLabel, epIndex, options),
     danmakuSearch: async (keyword: string) => searchDanmaku(keyword),
     danmakuPick: async (
       animeId: number,

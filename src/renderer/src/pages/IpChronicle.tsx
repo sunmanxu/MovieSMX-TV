@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
 import type { Vod } from '@shared/types'
@@ -130,7 +130,24 @@ function sortLane(list: ChronEntry[], sort: ChronSort, universe: IpUniverse): Ch
   return out
 }
 
-function ChronCard({
+/** TV 大卡直接走轻量 img，不再为每张卡挂 Poster 的 store 订阅/原生桥/图片队列 */
+function TvChronPoster({ src, name }: { src?: string; name: string }): JSX.Element {
+  const [bad, setBad] = useState(false)
+  if (!src || bad) {
+    return (
+      <span className="poster tv-chron-poster tv-chron-poster-fallback">
+        <span>{name.slice(0, 1)}</span>
+      </span>
+    )
+  }
+  return (
+    <span className="poster tv-chron-poster">
+      <img src={src} alt="" loading="lazy" decoding="async" onError={() => setBad(true)} />
+    </span>
+  )
+}
+
+const ChronCard = memo(function ChronCard({
   entry,
   hot,
   bigPoster,
@@ -142,10 +159,12 @@ function ChronCard({
   directStatic?: boolean
 }): JSX.Element {
   const v = entry.vod
-  const ratings = useStore((s) => s.ratings)
-  const hint = ratings[metaKeyOf(v.name, v.year ?? '')]
-  const score =
-    typeof hint?.douban === 'number' ? hint.douban : typeof hint?.tomato === 'number' ? hint.tomato / 10 : 0
+  const metaKey = metaKeyOf(v.name, v.year ?? '')
+  // 只订阅本片评分这个标量：其它片评分/状态更新不会导致整页卡片跟着重渲染
+  const score = useStore((s) => {
+    const hint = s.ratings[metaKey]
+    return typeof hint?.douban === 'number' ? hint.douban : typeof hint?.tomato === 'number' ? hint.tomato / 10 : 0
+  })
   const navigate = useNavigate()
   const [busy, setBusy] = useState(false)
   const press = useLongPress({
@@ -201,15 +220,19 @@ function ChronCard({
     >
       <span className="ipc-strip" aria-hidden />
       <span className="ipc-thumb">
-        <Poster
-          src={v.pic}
-          name={v.name}
-          year={String(v.year ?? '')}
-          sub={v.sub}
-          siteId={v.siteId}
-          vodId={v.vodId}
-          noBadge
-        />
+        {bigPoster ? (
+          <TvChronPoster src={v.pic} name={v.name} />
+        ) : (
+          <Poster
+            src={v.pic}
+            name={v.name}
+            year={String(v.year ?? '')}
+            sub={v.sub}
+            siteId={v.siteId}
+            vodId={v.vodId}
+            noBadge
+          />
+        )}
       </span>
       <span className="ipc-main">
         <span className="ipc-card-name">{v.name}</span>
@@ -222,7 +245,7 @@ function ChronCard({
       {hot ? <span className="ipc-new">NEW</span> : null}
     </a>
   )
-}
+})
 
 /** 横向泳道：保留安卓原生触摸横滑，同时跟踪真实 scrollLeft 与溢出状态驱动两侧渐隐 */
 function ChronTrack({ children }: { children: ReactNode }): JSX.Element {
@@ -281,7 +304,9 @@ function TvChronLane({
   const [placeholderH, setPlaceholderH] = useState(0)
   const total = lane.items.length
   const [win, setWin] = useState(() => ({ s: 0, e: Math.min(total, 7) }))
-  const metricRef = useRef({ pitch: 238, gap: 16 })
+  const winRef = useRef({ s: 0, e: Math.min(total, 7) })
+  // 1080p 电视大卡宽度 140px + 间距 12px；默认值直接对齐，首次挂载不再量完再重排
+  const metricRef = useRef({ pitch: 152, gap: 12 })
   const [metric, setMetric] = useState(metricRef.current)
 
   useEffect(() => {
@@ -291,60 +316,90 @@ function TvChronLane({
     const io = new IntersectionObserver(
       (entries) => {
         const hit = entries.some((e) => e.isIntersecting)
-        setNear((prev) => {
-          if (!hit && prev && el.offsetHeight > 40) setPlaceholderH(el.offsetHeight)
-          return hit
-        })
+        const h = !hit && el.offsetHeight > 40 ? el.offsetHeight : 0
+        const apply = (): void =>
+          setNear((prev) => {
+            if (!hit && prev && h) setPlaceholderH(h)
+            return hit
+          })
+        // 进入视口时挂载整条泳道也走 transition，分片挂载避免横滑/纵滑时单帧 50ms+
+        if (hit) startTransition(apply)
+        else apply()
       },
-      { root, rootMargin: '560px 0px', threshold: 0.01 }
+      { root, rootMargin: '220px 0px', threshold: 0.01 }
     )
     io.observe(el)
     return () => io.disconnect()
   }, [])
 
-  const syncWindow = useCallback((): void => {
+  const measureTrack = useCallback((): void => {
     const track = trackRef.current
     if (!track) return
     const cards = track.querySelectorAll<HTMLElement>('.ipc-card')
     const c0 = cards[0]
     if (!c0) return
-    const w = c0.getBoundingClientRect().width
+    const r0 = c0.getBoundingClientRect()
+    const w = r0.width
     if (w < 2) return
     const c1 = cards[1]
-    const gap = c1 ? c1.getBoundingClientRect().left - c0.getBoundingClientRect().left - w : metricRef.current.gap
+    const gap = c1
+      ? c1.getBoundingClientRect().left - r0.left - w
+      : metricRef.current.gap
     const pitch = w + (gap > 0 ? gap : 10)
     if (Math.abs(pitch - metricRef.current.pitch) > 0.5 || Math.abs(gap - metricRef.current.gap) > 0.5) {
       metricRef.current = { pitch, gap }
       setMetric(metricRef.current)
     }
+  }, [])
+
+  // 横向滚动只算当前可视窗口，不再每个 scroll 事件 querySelectorAll + getBoundingClientRect
+  const syncWindow = useCallback((defer = false): void => {
+    const track = trackRef.current
+    if (!track) return
+    const { pitch } = metricRef.current
+    if (pitch <= 0) return
     const first = Math.max(0, Math.floor((track.scrollLeft - 6) / pitch))
     const last = Math.ceil((track.scrollLeft + track.clientWidth - 6) / pitch)
-    const overscan = 3
+    const overscan = 1
     const s = Math.max(0, Math.min(total, first - overscan))
     const e = Math.min(total, Math.max(s + 1, last + overscan))
-    setWin((cur) => (cur.s === s && cur.e === e ? cur : { s, e }))
+    if (winRef.current.s !== s || winRef.current.e !== e) {
+      winRef.current = { s, e }
+      const apply = (): void => setWin({ s, e })
+      if (defer) startTransition(apply)
+      else apply()
+    }
     const max = Math.max(0, track.scrollWidth - track.clientWidth)
-    track.dataset.overflow = max > 2 ? '1' : '0'
-    track.dataset.atStart = track.scrollLeft > 2 ? '1' : '0'
-    track.dataset.atEnd = max <= 2 || track.scrollLeft >= max - 2 ? '1' : '0'
+    const overflow = max > 2 ? '1' : '0'
+    const atStart = track.scrollLeft > 2 ? '1' : '0'
+    const atEnd = max <= 2 || track.scrollLeft >= max - 2 ? '1' : '0'
+    // 只在边缘状态真的变化时写 dataset，减少无意义 DOM 属性变更触发的样式重算
+    if (track.dataset.overflow !== overflow) track.dataset.overflow = overflow
+    if (track.dataset.atStart !== atStart) track.dataset.atStart = atStart
+    if (track.dataset.atEnd !== atEnd) track.dataset.atEnd = atEnd
   }, [total])
 
   useLayoutEffect(() => {
     if (!near) return
-    syncWindow()
-  }, [near, total, syncWindow])
+    measureTrack()
+    syncWindow(false)
+  }, [near, total, measureTrack, syncWindow])
 
   useEffect(() => {
     const track = trackRef.current
     if (!track) return
-    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => syncWindow()) : null
+    const onResize = (): void => {
+      measureTrack()
+      syncWindow(false)
+    }
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(onResize) : null
     ro?.observe(track)
-    window.addEventListener('resize', syncWindow)
+    window.addEventListener('resize', onResize)
     return () => {
       ro?.disconnect()
-      window.removeEventListener('resize', syncWindow)
+      window.removeEventListener('resize', onResize)
     }
-  }, [near, syncWindow])
+  }, [near, measureTrack, syncWindow])
 
   const { pitch, gap } = metric
   const s = Math.max(0, Math.min(win.s, Math.max(0, total - 1)))
@@ -377,7 +432,7 @@ function TvChronLane({
         </div>
       </div>
       {near ? (
-        <div className="ipc-track" role="list" ref={trackRef} onScroll={syncWindow}>
+        <div className="ipc-track" role="list" ref={trackRef} onScroll={() => syncWindow(true)}>
           <div className="ipc-track-inner">
             {leftPad > 0 ? <span className="ipc-track-spacer" style={{ width: `${leftPad}px` }} aria-hidden="true" /> : null}
             {lane.items.slice(s, e).map((entry) => (
@@ -425,25 +480,6 @@ export function IpChronicle({
   scanTotal
 }: Props): JSX.Element {
   const label = owner === 'marvel' ? '漫威' : 'DC'
-
-  const sortInfo = useMemo(() => {
-    if (sort === 'timeline') {
-      return {
-        title: '漫威剧情时间线（倒序）',
-        desc: 'MCU 主宇宙按剧情时间线从新到旧排列，左边最新；其他宇宙按上映年份倒序。'
-      }
-    }
-    if (sort === 'series') {
-      return {
-        title: '按系列（新→旧）',
-        desc: '同系列作品聚在一起，系列内新作在左、旧作在右。'
-      }
-    }
-    return {
-      title: '上映时间（新→旧）',
-      desc: '按现实上映 / 首播日期从新到旧排列，左边是最新，右边是以前。'
-    }
-  }, [sort])
 
   const lanes = useMemo(() => {
     const order = UNIVERSE_ORDER[owner]
@@ -505,7 +541,7 @@ export function IpChronicle({
             lane={lane}
             bigPoster={bigPoster}
             directStatic={directStatic}
-            initialNear={idx < 2}
+            initialNear={idx < 1}
             index={idx}
           />
         ) : (

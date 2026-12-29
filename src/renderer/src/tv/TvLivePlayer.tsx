@@ -56,7 +56,7 @@ export function TvLivePlayer(): JSX.Element {
         setStatus('error')
         setError('直播源响应超时，可能已失效')
       }
-    }, 20000)
+    }, 35000)
 
     const art = new Artplayer({
       container: stage,
@@ -71,13 +71,34 @@ export function TvLivePlayer(): JSX.Element {
                   return
                 }
                 try {
+                  // 原生加载器是整段缓冲完才回调，hls.js 的默认「首字节 10 秒」会把慢速源误判超时
                   const hls = new Hls({
                     loader: makeNativeLoader(),
                     maxBufferLength: 20,
-                    manifestLoadingTimeOut: 10000,
-                    manifestLoadingMaxRetry: 2,
-                    fragLoadingTimeOut: 15000,
-                    fragLoadingMaxRetry: 3
+                    manifestLoadPolicy: {
+                      default: {
+                        maxTimeToFirstByteMs: 20000,
+                        maxLoadTimeMs: 30000,
+                        timeoutRetry: { maxNumRetry: 3, retryDelayMs: 0, maxRetryDelayMs: 0 },
+                        errorRetry: { maxNumRetry: 3, retryDelayMs: 1000, maxRetryDelayMs: 8000 }
+                      }
+                    },
+                    playlistLoadPolicy: {
+                      default: {
+                        maxTimeToFirstByteMs: 20000,
+                        maxLoadTimeMs: 30000,
+                        timeoutRetry: { maxNumRetry: 3, retryDelayMs: 0, maxRetryDelayMs: 0 },
+                        errorRetry: { maxNumRetry: 3, retryDelayMs: 1000, maxRetryDelayMs: 8000 }
+                      }
+                    },
+                    fragLoadPolicy: {
+                      default: {
+                        maxTimeToFirstByteMs: 30000,
+                        maxLoadTimeMs: 60000,
+                        timeoutRetry: { maxNumRetry: 4, retryDelayMs: 0, maxRetryDelayMs: 0 },
+                        errorRetry: { maxNumRetry: 4, retryDelayMs: 1000, maxRetryDelayMs: 8000 }
+                      }
+                    }
                   })
                   hls.on(Hls.Events.MANIFEST_PARSED, () => {
                     void video.play().catch(() => undefined)
@@ -133,11 +154,14 @@ export function TvLivePlayer(): JSX.Element {
       setError('直播源播放失败，可能已失效')
     }
     video?.addEventListener('playing', onPlaying)
-    video?.addEventListener('error', onError)
+    // HLS 的起播失败由 hls.js 的 fatal 事件负责；video 在 MSE 挂载前可能先抛一次 error，
+    // 监听它会误显示“直播源播放失败”，其实几百毫秒后就正常出画了
+    if (!isHls) video?.addEventListener('error', onError)
     return () => {
       dead = true
       window.clearTimeout(timer)
       video?.removeEventListener('playing', onPlaying)
+      if (!isHls) video?.removeEventListener('error', onError)
       video?.removeEventListener('error', onError)
       try {
         art.destroy(false)

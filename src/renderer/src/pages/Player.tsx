@@ -4,7 +4,7 @@ import { useLocation, useNavigate, useParams } from 'react-router-dom'
 import Artplayer from 'artplayer'
 import Hls from 'hls.js'
 import { ScreenOrientation } from '@capacitor/screen-orientation'
-import type { DanmakuHit, DanmakuResult, PlayPayload, Vod } from '@shared/types'
+import type { DanmakuFetchOptions, DanmakuHit, DanmakuResult, PlayPayload, Vod } from '@shared/types'
 import { Icon } from '@/components/Icon'
 import { Danmaku } from '@/components/Danmaku'
 import { SubtitleLayer } from '@/components/SubtitleLayer'
@@ -178,7 +178,7 @@ const BRIGHT_KEY = 'smx.brightness'
 const PLAYER_CTRL_KEY = 'smx.playerControls.v1'
 
 type PlayerCtrlItem = { name: string; label: string; desc?: string; selector?: string }
-/** 播放控制条里可自由开关的按钮（播放 / 上一集 / 下一集固定显示） */
+/** 播放控制条里可自由开关的按钮（播放 / 下一集固定显示；上一集仅手机和平板保留） */
 const PLAYER_CTRL_ITEMS: PlayerCtrlItem[] = [
   { name: 'mxFwd80', label: '快进 80 秒', desc: '长按打开片头/片尾跳过点' },
   { name: 'mxFwd17', label: '快进 17 秒' },
@@ -345,7 +345,7 @@ function ctlTextHtml(label: string): string {
 }
 
 /** 倍速档位与临时长按手势 */
-const PLAY_RATES = [0.1, 0.5, 1, 3, 5] as const
+const PLAY_RATES = [1, 1.5, 2, 3, 0.9, 0.8, 0.5, 0.3] as const
 const RATE_KEY = 'smx.playbackRate'
 /** 长按调速档位：1x 以上整数档，1x 以下 0.7/0.5/0.3/0.1 */
 const HOLD_SPEED_LEVELS = [0.1, 0.3, 0.5, 0.7, 1, 2, 3, 4, 5] as const
@@ -1831,6 +1831,17 @@ export function Player(): JSX.Element {
     }
   }, [detail, lines.length, lineIndex, currentLine, epIndex, navigate, siteId, vodId])
 
+  /* 弹幕匹配上下文：年份 / 分类 / 标签 / 别名，用于动漫 Bangumi 映射与季别筛选 */
+  const dmOptions = useMemo<DanmakuFetchOptions | undefined>(() => {
+    if (!detail) return undefined
+    const o: DanmakuFetchOptions = {}
+    if (detail.year) o.year = detail.year
+    if (detail.typeName) o.typeName = detail.typeName
+    if (detail.classes) o.classes = detail.classes
+    if (detail.sub) o.alias = detail.sub
+    return o
+  }, [detail?.year, detail?.typeName, detail?.classes, detail?.sub])
+
   /* 弹幕：跟着片名 + 集数去本机弹幕库找 */
   useEffect(() => {
     const name = detail?.name
@@ -1847,7 +1858,7 @@ export function Player(): JSX.Element {
      */
     const pull = (): void => {
       window.api
-        .danmaku(name, epLabel, epIndex)
+        .danmaku(name, epLabel, epIndex, dmOptions)
         .then((r) => {
           if (!alive) return
           if (r.ok) {
@@ -1891,7 +1902,7 @@ export function Player(): JSX.Element {
     // dmOn 只是给提示用的，不参与请求，别因为开关弹幕就重新拉一次
     // 弹幕来源模式切换后要按新模式重新取一次（本地聚合 / 仅弹弹 play 缓存也相互隔离）
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [detail?.name, episode?.name, epIndex, dmOnlyDandan])
+  }, [detail?.name, episode?.name, epIndex, dmOnlyDandan, dmOptions])
 
   /* 切集之后把滚动位置拉回顶部并收起抽屉 */
   useEffect(() => {
@@ -2748,7 +2759,7 @@ export function Player(): JSX.Element {
        * 底部按钮全部挂进 Artplayer 自己的控制条，高度自动跟播放键一致，也会
        * 跟着控制条一起淡出。样式见 .mx-ctl / .mx-dm-ic：透明底，只有图标和字形。
        *
-       * 左区：上一集(5) 播放(10) 下一集(15) 音量(20) 时间(30)
+       * 左区：播放(10) 下一集(15) 音量(20) 时间(30)
        * 右区：弹幕统计(9) 弹幕开关(10) 弹幕设置(11) 设置(30) 选集(40)
        */
       const ctl = art.controls
@@ -2771,9 +2782,12 @@ export function Player(): JSX.Element {
         })
         if (el) ctlRef.current[name] = el
       }
-      mountCtl('mxPrev', 5, 'left', ctlIcon('skipPrev'), '上一集', () => {
-        if (live.current.prev >= 0) goTo(lineIndex, live.current.prev)
-      })
+      // TV 端去掉上一集按钮，让播放/暂停键直接靠最左；手机/平板横屏仍保留上一集
+      if (!tvMode) {
+        mountCtl('mxPrev', 5, 'left', ctlIcon('skipPrev'), '上一集', () => {
+          if (live.current.prev >= 0) goTo(lineIndex, live.current.prev)
+        })
+      }
       mountCtl('mxNext', 15, 'left', ctlIcon('skipNext'), '下一集', () => {
         if (live.current.next >= 0) goTo(lineIndex, live.current.next)
       })
@@ -2822,7 +2836,7 @@ export function Player(): JSX.Element {
         setDrawer(false)
         setDmPanel((v) => !v)
       })
-      // 倍速按钮：点击在 0.1 / 0.5 / 1 / 3 / 5 之间循环
+      // 倍速按钮：点击在 1 / 1.5 / 2 / 3 / 0.9 / 0.8 / 0.5 / 0.3 之间循环
       mountCtl('mxSpeed', 30, 'right', ctlRateHtml(rateRef.current), '播放速度', () => {
         cycleRate()
       })
@@ -3233,7 +3247,7 @@ export function Player(): JSX.Element {
     setFindBusy(true)
     try {
       await window.api.danmakuForget(name)
-      const r = await window.api.danmaku(name, episode?.name ?? '正片', epIndex)
+      const r = await window.api.danmaku(name, episode?.name ?? '正片', epIndex, dmOptions)
       if (r.ok) {
         setDm(r)
         setHint(`已恢复自动匹配，当前 ${r.count} 条弹幕`)
@@ -3245,7 +3259,7 @@ export function Player(): JSX.Element {
     } finally {
       setFindBusy(false)
     }
-  }, [detail?.name, episode?.name, epIndex])
+  }, [detail?.name, episode?.name, epIndex, dmOptions])
 
   /* 弹幕过滤：关键词屏蔽 + 片头 N 秒屏蔽（在播放页统一过滤，两种聚合结果都生效） */
   const dmItems = useMemo(() => {
@@ -3818,7 +3832,7 @@ export function Player(): JSX.Element {
         top={settings.danmakuTop ?? 8}
         fontSize={settings.danmakuFontSize ?? 25}
         lineGap={settings.danmakuLineGap ?? 1.6}
-        speed={settings.danmakuSpeed ?? 150}
+        speed={settings.danmakuSpeed ?? 100}
         noOverlap={settings.danmakuNoOverlap ?? true}
         maxOnScreen={settings.danmakuMaxOnScreen ?? 0}
       />
@@ -4081,6 +4095,14 @@ export function Player(): JSX.Element {
                 step={0.1}
                 onChange={(v) => updateSettings({ danmakuLineGap: v })}
               />
+              <DmxSlider
+                label="滚动速度"
+                value={settings.danmakuSpeed ?? 100}
+                min={60}
+                max={300}
+                step={10}
+                onChange={(v) => updateSettings({ danmakuSpeed: v })}
+              />
             </>
           ) : (
             <>
@@ -4175,14 +4197,6 @@ export function Player(): JSX.Element {
                   }}
                 />
               </div>
-              <DmxSlider
-                label="滚动速度"
-                value={settings.danmakuSpeed ?? 150}
-                min={60}
-                max={300}
-                step={10}
-                onChange={(v) => updateSettings({ danmakuSpeed: v })}
-              />
               <div className="dmx-note">
                 {dm ? (dm.ok ? `本集共 ${dm.count} 条弹幕` : dm.error || '这一集没找到弹幕') : '弹幕加载中…'}
               </div>

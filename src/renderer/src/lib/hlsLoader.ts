@@ -1,6 +1,6 @@
 import Hls from 'hls.js'
 import { Capacitor } from '@capacitor/core'
-import { httpBuffer } from '@native/http'
+import { httpBufferInfo } from '@native/http'
 
 /**
  * hls.js 的默认加载器走 XHR，受 WebView 的 CORS 和防盗链限制。
@@ -44,14 +44,14 @@ function createLoader(referer?: string, extraHeaders?: Record<string, string>): 
       }
       const timeout = (config as { timeout?: number })?.timeout ?? 30000
 
-      httpBuffer(context.url, { headers, timeout })
-        .then((buf) => {
+      httpBufferInfo(context.url, { headers, timeout })
+        .then(({ data: buf, url: finalUrl }) => {
           const now = performance.now()
           // m3u8 / key 这类请求 hls.js 要字符串，切片才要 ArrayBuffer
           const wantsBinary = context.responseType === 'arraybuffer'
           const data = wantsBinary ? buf : new TextDecoder('utf-8').decode(buf)
           callbacks.onSuccess(
-            { url: context.url, data },
+            { url: finalUrl || context.url, data },
             {
               aborted: false,
               loaded: buf.byteLength,

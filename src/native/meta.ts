@@ -282,7 +282,7 @@ type BackdropResult = { url: string; overview?: string }
 
 const BACKDROP_TTL = 7 * 24 * 3600_000
 /** 缓存结构版本：升级背景图选取策略后，旧的低清缓存自动失效一次 */
-const BACKDROP_CACHE_VER = 5
+const BACKDROP_CACHE_VER = 6
 /** 失败只短暂记住，避免一次网络抖动让首页 Hero 长时间停留在模糊海报 */
 const BACKDROP_FAIL_TTL = 10_000
 const BACKDROP_MEM_TTL = 12 * 3600_000
@@ -529,7 +529,7 @@ async function tmdbBackdropCandidates(name: string, year: string): Promise<Backd
         .sort((a, b) => b.sc - a.sc)
       for (const x of ranked.slice(0, 6)) {
         out.push({
-          url: `https://image.tmdb.org/t/p/original${x.b.file_path}`,
+          url: `https://image.tmdb.org/t/p/w1280${x.b.file_path}`,
           referer: 'https://www.themoviedb.org/',
           score: x.sc + 40,
           overview
@@ -541,7 +541,7 @@ async function tmdbBackdropCandidates(name: string, year: string): Promise<Backd
   }
   if (!out.length && top.backdrop_path) {
     out.push({
-      url: `https://image.tmdb.org/t/p/original${top.backdrop_path}`,
+      url: `https://image.tmdb.org/t/p/w1280${top.backdrop_path}`,
       referer: 'https://www.themoviedb.org/',
       score: 60,
       overview
@@ -570,7 +570,7 @@ function titleMatchScore(title: string, name: string): number {
 }
 
 /** 无登录 Cookie 时，豆瓣搜索接口会返回 403；改从必应网页结果里找豆瓣条目 ID */
-async function bingDoubanSubjectRefs(name: string, year: string): Promise<DoubanSubjectRef[]> {
+async function bingDoubanSubjectRefs(name: string, _year: string): Promise<DoubanSubjectRef[]> {
   const q = `${name} 豆瓣`
   const html = await httpText(`https://cn.bing.com/search?q=${encodeURIComponent(q)}&setlang=zh-CN`, {
     timeout: 4500,
@@ -717,7 +717,6 @@ async function bilibiliBackdropCandidates(name: string, year: string): Promise<B
     Referer: 'https://www.bilibili.com/',
     Accept: 'application/json, text/plain, */*'
   }
-  const want = normTitle(name)
   const wy = yearOf(year)
   const out: BackdropCandidate[] = []
   const seen = new Set<string>()
@@ -1017,14 +1016,6 @@ async function fetchBackdropAtLeast(
   return null
 }
 
-/** 先要高清图（>=1400），没有就退到任意横图（>=480） */
-async function fetchFirstBackdrop(
-  cands: BackdropCandidate[],
-  limit: number
-): Promise<{ cand: BackdropCandidate; url: string; srcUrl: string; srcReferer?: string } | null> {
-  return (await fetchBackdropAtLeast(cands, limit, 1400)) || (await fetchBackdropAtLeast(cands, limit, 480))
-}
-
 function backdropProviders(): Array<{ name: string; run: (n: string, y: string) => Promise<BackdropCandidate[]> }> {
   return [
     { name: 'tmdb', run: tmdbBackdropCandidates },
@@ -1103,8 +1094,8 @@ async function resolveBackdrop(name: string, year: string, key: string): Promise
     }
     if (!list.length) continue
     const limit = providerLimit(provider.name)
-    // 第一轮只接受真实解码宽度 >=1400 的高清图；就算当前线路只有低清图，也继续看看后面的线路
-    const picked = await fetchBackdropAtLeast(list, limit, 1400)
+    // 第一轮只接受真实解码宽度 >=1200 的高清图（TMDB w1280 即可通过）；就算当前线路只有低清图，也继续看看后面的线路
+    const picked = await fetchBackdropAtLeast(list, limit, 1200)
     if (picked) return commitBackdropPick(provider.name, picked, key, file)
     collected.push({ name: provider.name, list })
   }

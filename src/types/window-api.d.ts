@@ -5,15 +5,15 @@ import type {
   AppSettings,
   BackupPayload,
   Credit,
+  DanmakuFetchOptions,
   DanmakuHit,
+  DanmakuResult,
   DownloadTask,
   LocalVideoItem,
   NasEntry,
   PrivacyStatus,
   ReleaseItem,
   SiteHealth,
-  DanmakuHit,
-  DanmakuResult,
   DoubanComment,
   DoubanCardRef,
   DoubanCardStatusResult,
@@ -96,7 +96,12 @@ declare global {
       detail: (siteId: string, vodId: string) => Promise<VodDetail | null>
       play: (siteId: string, vodId: string, name?: string) => Promise<PlayPayload>
       others: (siteId: string, vodId: string, name: string) => Promise<Vod[]>
-      danmaku: (name: string, epLabel: string, epIndex: number) => Promise<DanmakuResult>
+      danmaku: (
+        name: string,
+        epLabel: string,
+        epIndex: number,
+        options?: DanmakuFetchOptions
+      ) => Promise<DanmakuResult>
       danmakuSearch: (keyword: string) => Promise<DanmakuHit[]>
       danmakuPick: (
         animeId: number,

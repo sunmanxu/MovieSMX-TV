@@ -306,6 +306,17 @@ export interface DanmakuResult {
   error?: string
 }
 
+/** 弹幕匹配附加信息：用于识别动漫并优先走 Bangumi → 弹弹 play 映射 */
+export interface DanmakuFetchOptions {
+  year?: string
+  typeName?: string
+  classes?: string
+  /** 采集站里的别名/原名，Bangumi 搜索时兜底 */
+  alias?: string
+  /** 已知 Bangumi 条目 ID 时直接使用 */
+  bangumiId?: number
+}
+
 /** 手动搜弹幕时列出来的一个候选条目 */
 export interface DanmakuHit {
   animeId: number
@@ -565,7 +576,7 @@ export interface AppSettings {
   danmakuFontSize: number
   /** 弹幕行间距倍数（默认 1.6） */
   danmakuLineGap: number
-  /** 弹幕滚动速度 px/s（默认 150，越大越快） */
+  /** 弹幕滚动速度 px/s（默认 100，越大越快） */
   danmakuSpeed: number
   /** 防止弹幕重叠：没空轨道就等一等，默认开 */
   danmakuNoOverlap: boolean

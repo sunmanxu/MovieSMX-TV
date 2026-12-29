@@ -1948,7 +1948,7 @@ export async function live(refresh = false): Promise<LiveGroup[]> {
       .filter((s) => s.enabled)
       .flatMap((s) => s.live)
     const groups: LiveGroup[] = []
-    // 内置央视 1~17 补充源放最前面：同名频道优先走这两年被验证可播的直链
+    // 内置央视补充源放最前面：同名频道优先走这两年被验证可播的直链
     if (PRESET_CCTV.length) {
       groups.push({
         name: '内置源·央视频道',

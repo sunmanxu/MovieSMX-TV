@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useRef } from 'react'
 import { HashRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { useStore } from '@/store'
 import { Icon } from '@/components/Icon'
@@ -42,27 +42,8 @@ function TvLayout(): JSX.Element {
   const toastText = useStore((s) => s.toast)
   const inPlayer = /^\/(play\/|live\/play)/.test(location.pathname)
   const inDetail = location.pathname.startsWith('/detail/')
-  const isHome = location.pathname === '/'
   const pathRef = useRef(location.pathname)
   pathRef.current = location.pathname
-  const [lite, setLite] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem('moviesmx.tv.lite') === '1'
-    } catch {
-      return false
-    }
-  })
-  const toggleLite = (): void => {
-    setLite((v) => {
-      const next = !v
-      try {
-        localStorage.setItem('moviesmx.tv.lite', next ? '1' : '0')
-      } catch {
-        /* 隐私模式下无法持久化也不影响当前切换 */
-      }
-      return next
-    })
-  }
 
   useTvRemote()
   // 全局单层悬浮焦点框：跟随当前焦点元素，替代每个元素自己 :focus 上的 box-shadow + scale
@@ -110,7 +91,7 @@ function TvLayout(): JSX.Element {
   }, [navigate])
 
   return (
-    <div className={`tv-app${inPlayer ? ' is-player' : ''}${inDetail ? ' is-detail' : ''}${lite ? ' tv-lite' : ''}`}>
+    <div className={`tv-app${inPlayer ? ' is-player' : ''}${inDetail ? ' is-detail' : ''}`}>
       {!inPlayer && !inDetail ? (
         <header className="tv-header">
           <div className="tv-brand" aria-hidden="true">
@@ -118,19 +99,6 @@ function TvLayout(): JSX.Element {
             <span>MovieSMX</span>
             <em>TV</em>
           </div>
-          {isHome ? (
-            <button
-              type="button"
-              className={`tv-lite-toggle${lite ? ' active' : ''}`}
-              data-tv-focus
-              aria-pressed={lite}
-              title="精简模式：关闭首页大图背景、自动轮播与后台海报预加载"
-              onClick={toggleLite}
-            >
-              <Icon name="sparkle" size={18} />
-              <span>{lite ? '精简模式 · 开' : '精简模式'}</span>
-            </button>
-          ) : null}
           <nav className="tv-nav" aria-label="主导航">
             {NAV.map((item) => {
               const active = item.match(location.pathname)
@@ -166,7 +134,7 @@ function TvLayout(): JSX.Element {
       <main className="tv-main">
         <Suspense fallback={<div className="tv-loading"><span className="spin" /></div>}>
           <Routes>
-            <Route path="/" element={<TvHome lite={lite} />} />
+            <Route path="/" element={<TvHome />} />
             <Route path="/search" element={<TvSearch />} />
             <Route path="/history" element={<TvHistory />} />
             <Route path="/downloads" element={<Downloads />} />
@@ -177,7 +145,7 @@ function TvLayout(): JSX.Element {
             <Route path="/detail/:siteId/:vodId" element={<TvDetail />} />
             <Route path="/play/:siteId/:vodId/:line/:ep" element={<Player />} />
             <Route path="/settings" element={<TvSettings />} />
-            <Route path="*" element={<TvHome lite={lite} />} />
+            <Route path="*" element={<TvHome />} />
           </Routes>
         </Suspense>
         {/* 焦点环挂载层：放在 .tv-main 滚动内容里，页面滚动时环跟着内容一起移动 */}

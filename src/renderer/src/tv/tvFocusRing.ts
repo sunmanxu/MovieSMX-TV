@@ -37,8 +37,6 @@ let lastEl: HTMLElement | null = null
 let lastRadius = 12
 let drawn: Box | null = null
 let target: Box | null = null
-/** 主容器纵向滚动动画进行中：不逐帧同步，焦点环随滚动内容自然移动 */
-let scrollLocked = false
 /** 当前小画布尺寸（CSS 像素，含 PAD） */
 let allocW = 0
 let allocH = 0
@@ -46,6 +44,12 @@ let allocH = 0
 let paintedShape: { w: number; h: number; r: number } | null = null
 /** 画布是否挂在 .tv-main 的滚动内容层里（内容坐标）；否则在 body 下（视口坐标） */
 let inMainHost = false
+let cachedHost: HTMLElement | null = null
+function ringHost(): HTMLElement | null {
+  if (cachedHost && cachedHost.isConnected) return cachedHost
+  cachedHost = document.querySelector<HTMLElement>('.tv-focus-ring-host')
+  return cachedHost
+}
 
 function sameBox(a: Box, b: Box): boolean {
   return (
@@ -66,7 +70,7 @@ function sameShape(a: { w: number; h: number; r: number }, b: { w: number; h: nu
  * 其他位置用 body（fixed 视口坐标）。注意画布移动父节点时不能重置尺寸/位图。
  */
 function ensureCanvas(wantHost: boolean): HTMLCanvasElement {
-  const host = wantHost ? document.querySelector<HTMLElement>('.tv-focus-ring-host') : null
+  const host = wantHost ? ringHost() : null
   const useHost = Boolean(host)
   if (!canvas || !canvas.isConnected) {
     const el = document.createElement('canvas')
@@ -205,15 +209,36 @@ function skipRing(el: HTMLElement): boolean {
   const tag = el.tagName
   if (tag === 'TEXTAREA' || tag === 'SELECT') return false
   if (tag === 'INPUT' && el.closest('.tv-dock-searchbar')) return true
+  // 轮播小点太矮，由自身的 CSS 焦点环圈住圆点视觉，而不是给整个透明点击区套大框
+  if (el.classList.contains('tv-dot')) return true
+  // 滚动容器只是浏览容器，不属于可选项；万一被原生焦点落到这里也不能画成整行大焦点框
+  if (el.classList.contains('tv-lane-row') || el.classList.contains('tv-main') || el.classList.contains('tv-scroll') || el.classList.contains('ipc-track')) return true
   return false
+}
+
+/** 播放页控制条还在淡入 / 滑入时先不画焦点环，等按钮停稳后再贴上去 */
+function controlsMoving(el: HTMLElement): boolean {
+  const bottom = el.closest<HTMLElement>('.art-bottom')
+  if (!bottom) return false
+  const opacity = Number(getComputedStyle(bottom).opacity)
+  if (Number.isFinite(opacity) && opacity < 0.999) return true
+  const controls = el.closest<HTMLElement>('.art-controls')
+  if (!controls) return false
+  const tr = getComputedStyle(controls).transform
+  if (!tr || tr === 'none') return false
+  const raw = tr.match(/matrix(?:3d)?\(([^)]+)\)/)?.[1]
+  if (!raw) return false
+  const v = raw.split(',').map(Number)
+  const ty = tr.startsWith('matrix3d') ? v[13] : v[5]
+  return Number.isFinite(ty) && Math.abs(ty) > 0.5
 }
 
 /** 把悬浮焦点框同步到当前 document.activeElement；可直接调用（焦点移动/滚动后），不依赖事件时机 */
 export function syncTvFocusRing(): void {
-  syncInternal(scrollLocked)
+  syncInternal()
 }
 
-function syncInternal(allowOffscreen: boolean): void {
+function syncInternal(): void {
   if (cssW !== window.innerWidth || cssH !== window.innerHeight) {
     dpr = Math.max(1, Math.min(3, window.devicePixelRatio || 1))
     cssW = window.innerWidth
@@ -234,25 +259,38 @@ function syncInternal(allowOffscreen: boolean): void {
     clearDrawn()
     return
   }
+  if (controlsMoving(active)) {
+    clearDrawn()
+    return
+  }
   const rect = active.getBoundingClientRect()
   if (rect.width < 2 || rect.height < 2) {
     clearDrawn()
     return
   }
-  if (
-    !allowOffscreen &&
-    (rect.right <= -2 ||
+  const main = active.closest<HTMLElement>('.tv-main')
+  const useMainHost = Boolean(main && ringHost())
+  if (!useMainHost) {
+    if (
+      rect.right <= -2 ||
       rect.left >= cssW + 2 ||
       rect.bottom <= -2 ||
-      rect.top >= cssH + 2)
-  ) {
-    // 焦点元素当前在视口外：旧环直接藏掉，等它随滚动进入视口后再贴上去。
-    if (drawn || (canvas && canvas.style.display !== 'none')) clearDrawn()
-    return
+      rect.top >= cssH + 2
+    ) {
+      // 固定层焦点元素当前在视口外：旧环直接藏掉，等它随滚动进入视口后再贴上去。
+      if (drawn || (canvas && canvas.style.display !== 'none')) clearDrawn()
+      return
+    }
   }
-  const main = active.closest<HTMLElement>('.tv-main')
-  ensureCanvas(Boolean(main && document.querySelector('.tv-focus-ring-host')))
+  ensureCanvas(useMainHost)
   if (!canvas || !ctx) return
+  if (useMainHost) {
+    // 普通页面内容的焦点环压在顶栏/顶部渐变下面，卡片滚到渐变后面时环也跟着被遮住；
+    // 顶栏、弹窗、直播播放器等高层界面里的焦点才用最高层，避免环被面板盖住。
+    const topLayer = Boolean(active.closest('.tv-header, .tv-live-player, .tv-modal-mask, .tv-voice-layer'))
+    const host = ringHost()
+    if (host) host.style.zIndex = topLayer ? '300' : '50'
+  }
   if (active !== lastEl) {
     lastEl = active
     const raw = parseFloat(getComputedStyle(active).borderTopLeftRadius)
@@ -262,6 +300,7 @@ function syncInternal(allowOffscreen: boolean): void {
   let y = rect.top
   if (inMainHost && canvas.parentElement) {
     // 内容坐标：相对挂在 .tv-main 滚动内容里的 host（随页面滚动一起移动）
+    // 屏幕平滑滚动期间目标卡片可能暂时在视口外，按内容坐标画在 host 层会跟着页面一起滑入，无需隐藏等待
     const hr = canvas.parentElement.getBoundingClientRect()
     x = rect.left - hr.left
     y = rect.top - hr.top
@@ -281,24 +320,7 @@ function syncInternal(allowOffscreen: boolean): void {
 
 /** 隐藏浮层（播放页隐藏控制栏等场景，焦点落空时自然调用 sync 也会隐藏） */
 export function hideTvFocusRing(): void {
-  scrollLocked = false
   clearDrawn()
-}
-
-/**
- * 开始主容器纵向滚动：锁住滚动事件的逐帧同步，先按当前布局画一次（允许目标在视口外）。
- * 焦点环挂在 .tv-main 滚动内容层里，之后页面滚动由浏览器带着它走，不需要逐帧改 transform。
- */
-export function beginTvFocusRingScrollTrack(): void {
-  scrollLocked = true
-  syncInternal(true)
-}
-
-/** 结束滚动并做一次最终对齐（修正半像素/布局误差） */
-export function endTvFocusRingScrollTrack(): void {
-  if (!scrollLocked) return
-  scrollLocked = false
-  syncInternal(false)
 }
 
 /**
@@ -312,29 +334,28 @@ export function installTvFocusRing(): () => void {
     if (raf) return
     raf = window.requestAnimationFrame(() => {
       raf = 0
-      if (!scrollLocked) syncTvFocusRing()
+      syncTvFocusRing()
     })
   }
   // 焦点刚落下的瞬间页面可能还在排版（详情异步数据 / 封面图加载、布局位移），
-  // 焦点元素位置变了但没有触发 focus/scroll，这里补几次延时同步把环对回去。
+  // 焦点元素位置变了但没有触发 focus/scroll，这里补两次延时同步把环对回去。
   const settle = (): void => {
     for (const t of settleTimers) window.clearTimeout(t)
     settleTimers.length = 0
-    for (const ms of [120, 320, 700, 1400]) {
-      settleTimers.push(
-        window.setTimeout(() => {
-          if (!scrollLocked) syncTvFocusRing()
-        }, ms)
-      )
+    for (const ms of [160, 620]) {
+      settleTimers.push(window.setTimeout(() => syncTvFocusRing(), ms))
     }
   }
   const onFocus = (): void => {
     syncTvFocusRing()
     settle()
   }
-  // 主容器纵向滚动动画期间不让滚动事件逐帧读布局
-  const onScroll = (): void => {
-    if (!scrollLocked) schedule()
+  // .tv-main 的焦点环挂在滚动内容层里，内容纵向滚动时环随内容一起走，无需每帧读布局同步；
+  // 泳道横向滚动、抽屉/弹窗内部滚动才需要重新对齐。
+  const onScroll = (e: Event): void => {
+    const t = e.target
+    if (t instanceof HTMLElement && t.classList.contains('tv-main')) return
+    schedule()
   }
   document.addEventListener('focusin', onFocus, true)
   document.addEventListener('focusout', schedule, true)

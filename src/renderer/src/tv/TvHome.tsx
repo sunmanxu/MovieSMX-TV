@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import type { HistoryGroup, Vod } from '@shared/types'
 import { Icon } from '@/components/Icon'
@@ -23,6 +23,26 @@ function yearNum(v: Vod): number {
   return m ? Number(m[0]) : 0
 }
 
+function sameFeed(a: Vod[], b: Vod[]): boolean {
+  if (a === b) return true
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i]
+    const y = b[i]
+    if (
+      x.siteId !== y.siteId ||
+      x.vodId !== y.vodId ||
+      x.name !== y.name ||
+      x.year !== y.year ||
+      x.pic !== y.pic ||
+      x.remarks !== y.remarks
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
 function sortLatest(items: Vod[]): Vod[] {
   return items
     .map((v, i) => ({ v, i }))
@@ -45,48 +65,61 @@ interface TvCardProps {
   onClick: () => void
 }
 
-function TvCard({ title, sub, pic, progress = 0, fallback = '影片', onClick }: TvCardProps): JSX.Element {
-  const [bad, setBad] = useState(false)
-  return (
-    <button type="button" className="tv-card" data-tv-focus onClick={onClick} title={title}>
-      <span className="tv-card-pic">
-        {pic && !bad ? (
-          <img src={pic} alt="" loading="lazy" decoding="async" onError={() => setBad(true)} />
-        ) : (
-          <span className="tv-card-fallback">{fallback.slice(0, 2)}</span>
-        )}
-        {progress > 0 ? <span className="tv-card-progress"><i style={{ width: `${progress}%` }} /></span> : null}
-      </span>
-      <span className="tv-card-name">{title}</span>
-      {sub ? <span className="tv-card-sub">{sub}</span> : null}
-    </button>
-  )
-}
+const TvCard = memo(
+  function TvCard({ title, sub, pic, progress = 0, fallback = '影片', onClick }: TvCardProps): JSX.Element {
+    const [bad, setBad] = useState(false)
+    return (
+      <button type="button" className="tv-card" data-tv-focus onClick={onClick} title={title}>
+        <span className="tv-card-pic">
+          {pic && !bad ? (
+            <img src={pic} alt="" loading="lazy" decoding="async" onError={() => setBad(true)} />
+          ) : (
+            <span className="tv-card-fallback">{fallback.slice(0, 2)}</span>
+          )}
+          {progress > 0 ? <span className="tv-card-progress"><i style={{ width: `${progress}%` }} /></span> : null}
+        </span>
+        <span className="tv-card-name">{title}</span>
+        {sub ? <span className="tv-card-sub">{sub}</span> : null}
+      </button>
+    )
+  },
+  // 同一个片源条目数据刷新时卡片展示字段没变就不重绘；点击回调里只用到同一 siteId/vodId，无需因闭包换引用重绘
+  (a, b) =>
+    a.title === b.title &&
+    a.sub === b.sub &&
+    a.pic === b.pic &&
+    a.progress === b.progress &&
+    a.fallback === b.fallback
+)
 
 // 泳道横向只挂当前可视范围 ± 几张卡（旧电视 WebView 一次挂 36 张海报太重）；
 // 两侧用等高占位撑住滚动宽度，卡片位置/滚动条长度和全量渲染完全一致
-const LANE_INITIAL = 10
-const LANE_OVERSCAN = 4
+const LANE_INITIAL = 8
+const LANE_OVERSCAN = 1
+/** 焦点卡片前后额外挂载的张数：快速连按方向键时，下一张卡必须已经在 DOM 里 */
+const LANE_FOCUS_AHEAD = 2
+const LANE_FOCUS_BEHIND = 1
 
 const Lane = memo(function Lane({
   title,
   sub,
   items,
-  idx,
-  lite
+  idx
 }: {
   title: string
   sub?: string
   items: React.ReactNode[]
   idx: number
-  lite?: boolean
 }): JSX.Element {
   const rowRef = useRef<HTMLDivElement>(null)
   const total = items.length
-  const initial = lite ? 7 : LANE_INITIAL
-  const overscan = lite ? 2 : LANE_OVERSCAN
+  const initial = LANE_INITIAL
+  const overscan = LANE_OVERSCAN
   const [win, setWin] = useState(() => ({ s: 0, e: Math.min(total, initial) }))
-  const metricRef = useRef({ pitch: 280, gap: 18 })
+  const winRef = useRef({ s: 0, e: Math.min(total, initial) })
+  const focusIdxRef = useRef(-1)
+  // 1080p 电视高度≤760 时卡片被压到 140px、泳道间距 14px，默认值直接对齐，避免首次挂载多一次重排 + 重渲染
+  const metricRef = useRef({ pitch: 154, gap: 14 })
   const [metric, setMetric] = useState(metricRef.current)
 
   const measure = (): void => {
@@ -106,23 +139,57 @@ const Lane = memo(function Lane({
     }
   }
 
-  const syncWindow = useCallback((): void => {
+  const syncWindow = useCallback((defer = false): void => {
     const row = rowRef.current
     if (!row) return
-    if (!row.querySelector('.tv-card')) return
     const { pitch } = metricRef.current
     if (pitch <= 0) return
     // 行内左侧 padding 10px；index 由滚动偏移反推当前可视首/尾卡
     const first = Math.max(0, Math.floor((row.scrollLeft - 10) / pitch))
     const last = Math.ceil((row.scrollLeft + row.clientWidth - 10) / pitch)
-    const s = Math.max(0, Math.min(total, first - overscan))
-    const e = Math.min(total, Math.max(s + 1, last + overscan))
-    setWin((w) => (w.s === s && w.e === e ? w : { s, e }))
+    const focusIdx = focusIdxRef.current
+    // 横向 smooth 滚动会滞后于焦点移动：仅按 scrollLeft 算窗口，快速连按时下一张卡还没挂载，
+    // 方向键就可能越过当前泳道跳到下一行。把当前焦点前后也并入挂载窗口，保证下一张始终在 DOM 里
+    const winFirst =
+      focusIdx >= 0 && focusIdx < total ? Math.min(first, Math.max(0, focusIdx - LANE_FOCUS_BEHIND)) : first
+    const winLast =
+      focusIdx >= 0 && focusIdx < total
+        ? Math.max(last, Math.min(total, focusIdx + 1 + LANE_FOCUS_AHEAD))
+        : last
+    const s = Math.max(0, Math.min(total, winFirst - overscan))
+    const e = Math.min(total, Math.max(s + 1, winLast + overscan))
+    if (winRef.current.s === s && winRef.current.e === e) return
+    winRef.current = { s, e }
+    const apply = (): void => setWin({ s, e })
+    if (defer) startTransition(apply)
+    else apply()
   }, [total, overscan])
+
+  const onRowFocus = (ev: React.FocusEvent<HTMLDivElement>): void => {
+    const row = rowRef.current
+    const target = ev.target as HTMLElement | null
+    if (!row || !target || !target.classList.contains('tv-card')) return
+    const { pitch } = metricRef.current
+    if (pitch <= 0) return
+    const rr = row.getBoundingClientRect()
+    const tr = target.getBoundingClientRect()
+    const contentX = tr.left - rr.left + row.scrollLeft
+    const idx = Math.round((contentX - 10) / pitch)
+    focusIdxRef.current = Math.max(0, Math.min(total - 1, idx))
+    syncWindow(false)
+  }
+
+  const onRowBlur = (ev: React.FocusEvent<HTMLDivElement>): void => {
+    const row = rowRef.current
+    const next = ev.relatedTarget as Node | null
+    if (row && next && row.contains(next)) return
+    focusIdxRef.current = -1
+    syncWindow(true)
+  }
 
   useLayoutEffect(() => {
     measure()
-    syncWindow()
+    syncWindow(false)
   }, [total, syncWindow])
 
   const { pitch, gap } = metric
@@ -137,7 +204,14 @@ const Lane = memo(function Lane({
         <h2>{title}</h2>
         {sub ? <span>{sub}</span> : null}
       </div>
-      <div className="tv-lane-row" ref={rowRef} onScroll={syncWindow}>
+      <div
+        className="tv-lane-row"
+        ref={rowRef}
+        tabIndex={-1}
+        onScroll={() => syncWindow(true)}
+        onFocus={onRowFocus}
+        onBlur={onRowBlur}
+      >
         {leftPad > 0 ? <span className="tv-lane-spacer" style={{ width: `${leftPad}px` }} aria-hidden="true" /> : null}
         {items.slice(s, e)}
         {rightPad > 0 ? <span className="tv-lane-spacer" style={{ width: `${rightPad}px` }} aria-hidden="true" /> : null}
@@ -146,7 +220,19 @@ const Lane = memo(function Lane({
   )
 })
 
-export function TvHome({ lite = false }: { lite?: boolean }): JSX.Element {
+const HOME_FEED_TTL = 5 * 60 * 1000
+const homeFeedCache: {
+  movie?: Vod[]
+  tv?: Vod[]
+  show?: Vod[]
+  anime?: Vod[]
+  at: number
+} = { at: 0 }
+const backdropCache = new Map<string, string>()
+const decodedBackdrops = new Map<string, { img: HTMLImageElement; promise: Promise<boolean> }>()
+const readyBackdrops = new Map<string, string>()
+
+export function TvHome(): JSX.Element {
   const navigate = useNavigate()
   const history = useStore((s) => s.history)
   const [movie, setMovie] = useState<Vod[]>([])
@@ -159,10 +245,50 @@ export function TvHome({ lite = false }: { lite?: boolean }): JSX.Element {
   const [heroBgBad, setHeroBgBad] = useState(false)
   const [heroOpening, setHeroOpening] = useState(false)
   const heroOpeningRef = useRef(false)
-  const backdropCache = useRef(new Map<string, string>())
+  const backdropCacheRef = useRef(backdropCache)
+  const decodedBackdropsRef = useRef(decodedBackdrops)
+  const readyBackdropsRef = useRef(readyBackdrops)
   const lanesRef = useRef<HTMLDivElement>(null)
-  const [laneRange, setLaneRange] = useState({ s: 0, e: 3 })
+  const lanePosRef = useRef<{ top: number; bottom: number }[]>([])
+  const scrollRafRef = useRef(0)
+  const [laneRange, setLaneRange] = useState({ s: 0, e: 1 })
+  const laneRangeRef = useRef({ s: 0, e: 1 })
+  /** 当前焦点所在泳道：快速连按上下键时把当前泳道及相邻泳道留在挂载窗口内，避免焦点卡片被卸载 */
+  const focusLaneRef = useRef(-1)
   const [laneH, setLaneH] = useState(329)
+
+  // 异步解码 Hero 横版底图：首次显示/轮播切图前先 decode 完，避免全屏大图同步解码造成几百毫秒长帧
+  const warmBackdrop = useCallback((url: string): Promise<boolean> => {
+    if (!url) return Promise.resolve(false)
+    const map = decodedBackdropsRef.current
+    const hit = map.get(url)
+    if (hit) return hit.promise
+    let resolveDone: (ok: boolean) => void = () => undefined
+    const promise = new Promise<boolean>((resolve) => {
+      resolveDone = resolve
+    })
+    const im = new Image()
+    im.decoding = 'async'
+    im.onload = () => {
+      const dec = (im as HTMLImageElement & { decode?: () => Promise<void> }).decode
+      if (typeof dec === 'function') {
+        dec.call(im).then(
+          () => resolveDone(im.naturalWidth > 0),
+          () => resolveDone(im.naturalWidth > 0)
+        )
+      } else {
+        resolveDone(im.naturalWidth > 0)
+      }
+    }
+    im.onerror = () => resolveDone(false)
+    im.src = url
+    map.set(url, { img: im, promise })
+    if (map.size > 3) {
+      const first = map.keys().next().value
+      if (first) map.delete(first)
+    }
+    return promise
+  }, [])
 
   useEffect(() => {
     let alive = true
@@ -174,20 +300,55 @@ export function TvHome({ lite = false }: { lite?: boolean }): JSX.Element {
         return []
       }
     }
-    const cachedMovie = readCache('moviesmx.feed.movie')
-    const cachedTv = readCache('moviesmx.feed.tv')
-    const cachedShow = readCache('moviesmx.feed.show')
-    const cachedAnime = readCache('moviesmx.feed.anime')
+    const fresh = Date.now() - homeFeedCache.at < HOME_FEED_TTL && Boolean(homeFeedCache.movie && homeFeedCache.tv && homeFeedCache.show && homeFeedCache.anime)
+    if (fresh) {
+      // 从设置/搜索返回首页：直接复用内存里的片单，不再走一遍 4 路原生桥 + 大 JSON 解析
+      setMovie(homeFeedCache.movie!)
+      setTv(homeFeedCache.tv!)
+      setShow(homeFeedCache.show!)
+      setAnime(homeFeedCache.anime!)
+      setLoading(false)
+      return
+    }
+    const cachedMovie = homeFeedCache.movie ?? readCache('moviesmx.feed.movie')
+    const cachedTv = homeFeedCache.tv ?? readCache('moviesmx.feed.tv')
+    const cachedShow = homeFeedCache.show ?? readCache('moviesmx.feed.show')
+    const cachedAnime = homeFeedCache.anime ?? readCache('moviesmx.feed.anime')
     if (cachedMovie.length) setMovie(cachedMovie)
     if (cachedTv.length) setTv(cachedTv)
     if (cachedShow.length) setShow(cachedShow)
     if (cachedAnime.length) setAnime(cachedAnime)
     Promise.allSettled([
-      window.api.categoryFeed('movie', 0).then((r) => alive && setMovie(clean(r.items))),
-      window.api.categoryFeed('tv', 0).then((r) => alive && setTv(clean(r.items))),
-      window.api.categoryFeed('show', 0).then((r) => alive && setShow(clean(r.items))),
-      window.api.categoryFeed('anime', 0).then((r) => alive && setAnime(clean(r.items)))
+      window.api.categoryFeed('movie', 0).then((r) => {
+        const list = clean(r.items)
+        homeFeedCache.movie = list
+        // 和当前/缓存片单一致就不更新 state，避免后台返回时整页泳道无意义重渲染造成 200ms+ 卡顿
+        if (alive) startTransition(() => setMovie((prev) => (sameFeed(prev, list) ? prev : list)))
+      }),
+      window.api.categoryFeed('tv', 0).then((r) => {
+        const list = clean(r.items)
+        homeFeedCache.tv = list
+        if (alive) startTransition(() => setTv((prev) => (sameFeed(prev, list) ? prev : list)))
+      }),
+      window.api.categoryFeed('show', 0).then((r) => {
+        const list = clean(r.items)
+        homeFeedCache.show = list
+        if (alive) startTransition(() => setShow((prev) => (sameFeed(prev, list) ? prev : list)))
+      }),
+      window.api.categoryFeed('anime', 0).then((r) => {
+        const list = clean(r.items)
+        homeFeedCache.anime = list
+        if (alive) startTransition(() => setAnime((prev) => (sameFeed(prev, list) ? prev : list)))
+      })
     ]).finally(() => {
+      if (
+        homeFeedCache.movie &&
+        homeFeedCache.tv &&
+        homeFeedCache.show &&
+        homeFeedCache.anime
+      ) {
+        homeFeedCache.at = Date.now()
+      }
       if (alive) setLoading(false)
     })
     return () => {
@@ -216,50 +377,71 @@ export function TvHome({ lite = false }: { lite?: boolean }): JSX.Element {
     if (heroIdx >= heroItems.length) setHeroIdx(0)
   }, [heroIdx, heroItems.length])
 
-  useEffect(() => {
-    if (lite || heroItems.length < 2) return
-    const timer = window.setInterval(() => {
-      setHeroIdx((i) => (i + 1) % heroItems.length)
-    }, 9000)
-    return () => window.clearInterval(timer)
-  }, [heroItems.length, lite])
+  const HERO_INTERVAL = 9000
+  const advanceHero = (): void => {
+    if (heroItems.length > 1) setHeroIdx((i) => (i + 1) % heroItems.length)
+  }
 
   const hero = heroItems[heroIdx] ?? null
+  const heroKey = hero ? `${hero.name}|${hero.year ?? ''}` : ''
+  const keyOf = useCallback((v: Vod): string => `${v.name}|${v.year ?? ''}`, [])
 
   useEffect(() => {
     setHeroBgBad(false)
-    if (lite) {
+    if (!hero) {
       setBackdrop('')
       return
     }
-    setBackdrop('')
-    if (!hero) return
     let alive = true
     const api = (window.api.meta as unknown as { backdrop?: (n: string, y: string) => Promise<{ url: string } | null> }).backdrop
-    if (!api) return
-    const keyOf = (v: Vod): string => `${v.name}|${v.year ?? ''}`
+    if (!api) {
+      setBackdrop('')
+      return
+    }
     const key = keyOf(hero)
-    const cached = backdropCache.current.get(key)
+    const showWhenDecoded = (url: string): void => {
+      void warmBackdrop(url).then((ok) => {
+        if (!ok) return
+        readyBackdropsRef.current.set(key, url)
+        if (alive) setBackdrop(url)
+      })
+    }
+    const cached = backdropCacheRef.current.get(key)
     if (cached) {
-      setBackdrop(cached)
+      showWhenDecoded(cached)
     } else {
       void api(hero.name, hero.year ?? '')
         .then((res) => {
           if (res?.url) {
-            backdropCache.current.set(key, res.url)
-            if (alive) setBackdrop(res.url)
+            backdropCacheRef.current.set(key, res.url)
+            showWhenDecoded(res.url)
+          } else if (alive) {
+            setBackdrop('')
           }
         })
-        .catch(() => undefined)
+        .catch(() => {
+          if (alive) setBackdrop('')
+        })
     }
-    // 预取下一部 Hero 的横版底图，轮播切过去时直接命中缓存，不闪竖版海报
+    // 预取并预解码下一部 Hero 的横版底图：解码完成后直接记到 ready 表，切轮播时首帧就能用上
     const next = heroItems[(heroIdx + 1) % Math.max(1, heroItems.length)]
     if (next && next !== hero) {
       const nk = keyOf(next)
-      if (!backdropCache.current.has(nk)) {
+      const useNext = (url: string): void => {
+        void warmBackdrop(url).then((ok) => {
+          if (ok) readyBackdropsRef.current.set(nk, url)
+        })
+      }
+      const cachedNext = backdropCacheRef.current.get(nk)
+      if (cachedNext) {
+        useNext(cachedNext)
+      } else {
         void api(next.name, next.year ?? '')
           .then((res) => {
-            if (res?.url) backdropCache.current.set(nk, res.url)
+            if (res?.url) {
+              backdropCacheRef.current.set(nk, res.url)
+              useNext(res.url)
+            }
           })
           .catch(() => undefined)
       }
@@ -267,7 +449,12 @@ export function TvHome({ lite = false }: { lite?: boolean }): JSX.Element {
     return () => {
       alive = false
     }
-  }, [hero, heroIdx, heroItems, lite])
+  }, [hero, heroIdx, heroItems, keyOf, warmBackdrop])
+
+  const heroBg = (heroKey && readyBackdropsRef.current.get(heroKey)) || backdrop || hero?.pic || ''
+  useEffect(() => {
+    if (heroBg) void warmBackdrop(heroBg)
+  }, [heroBg, warmBackdrop])
 
   useEffect(() => {
     if (!loading) focusFirstTv()
@@ -301,7 +488,7 @@ export function TvHome({ lite = false }: { lite?: boolean }): JSX.Element {
     openDetail(hero)
   }
 
-  const laneLimit = lite ? 8 : 12
+  const laneLimit = 12
   const continueGroups = useMemo(() => history.filter((g) => g.items?.length).slice(0, laneLimit), [history, laneLimit])
   const tvLane = useMemo(() => sortLatest(tv).slice(0, laneLimit), [tv, laneLimit])
   const movieLatest = useMemo(() => sortLatest(movie).slice(0, laneLimit), [movie, laneLimit])
@@ -313,7 +500,6 @@ export function TvHome({ lite = false }: { lite?: boolean }): JSX.Element {
   }, [movie, movieLatest, laneLimit])
   const showLane = useMemo(() => clean(show).slice(0, laneLimit), [show, laneLimit])
   const animeLane = useMemo(() => clean(anime).slice(0, laneLimit), [anime, laneLimit])
-  const heroBg = lite ? '' : backdrop || hero?.pic || ''
 
   // 首页泳道数据（所有模式都只挂视口上下附近的泳道，其余用等高占位，卡片超出画面即卸载回收）
   const lanes = useMemo(() => {
@@ -399,78 +585,153 @@ export function TvHome({ lite = false }: { lite?: boolean }): JSX.Element {
   }, [continueGroups, tvLane, movieLatest, movieHot, showLane, animeLane, navigate, openDetail])
 
   // 不再后台一次性解码全部海报：卡片离开画面即卸载，避免旧电视把海报位图长期占在内存里
-  // 泳道全部按 .tv-main 当前滚动可视区挂载，画面之外自动回收（含非精简模式）
-  const syncLanes = useCallback((): void => {
+  // 泳道全部按 .tv-main 当前滚动可视区挂载，画面之外自动回收
+  const measureLaneTops = useCallback((): void => {
     const main = document.querySelector<HTMLElement>('.tv-main')
     const wrap = lanesRef.current
     if (!main || !wrap) return
     const els = wrap.querySelectorAll<HTMLElement>('[data-lane-idx]')
-    if (!els.length) return
+    if (!els.length) {
+      lanePosRef.current = []
+      return
+    }
+    const mainRect = main.getBoundingClientRect()
+    const base = main.scrollTop - mainRect.top
+    const out: { top: number; bottom: number }[] = []
+    for (let i = 0; i < els.length; i++) {
+      const el = els[i]
+      const idx = Number(el.dataset.laneIdx)
+      const r = el.getBoundingClientRect()
+      const top = r.top + base
+      out[idx] = { top, bottom: top + r.height }
+    }
+    lanePosRef.current = out
+  }, [])
+
+  // 滚动时只读缓存的泳道位置，不再每个 scroll 事件读取所有泳道的 boundingClientRect/offsetHeight 触发布局
+  const syncLanes = useCallback((defer = false): void => {
+    const main = document.querySelector<HTMLElement>('.tv-main')
+    const cached = lanePosRef.current
+    if (!main || !cached.length) return
     const st = main.scrollTop
     const vh = main.clientHeight || 540
-    const mainTop = main.getBoundingClientRect().top
     const from = st - vh * 0.45
     const to = st + vh * 1.45
     let s = -1
     let e = -1
-    for (let i = 0; i < els.length; i++) {
-      const el = els[i]
-      const idx = Number(el.dataset.laneIdx)
-      const top = el.getBoundingClientRect().top - mainTop + st
-      const bottom = top + el.offsetHeight
-      if (bottom >= from && top <= to) {
-        if (s < 0) s = idx
-        e = idx + 1
+    for (let i = 0; i < cached.length; i++) {
+      const pos = cached[i]
+      if (!pos) continue
+      if (pos.bottom >= from && pos.top <= to) {
+        if (s < 0) s = i
+        e = i + 1
+      }
+    }
+    // 焦点所在泳道及前后相邻泳道也纳入挂载窗口：主页面 smooth 滚动尚未追上焦点时，
+    // 下一行卡片仍已在 DOM 中，连按方向下键可以连续切换，不会卡在当前行或把焦点丢给滚动容器
+    const fl = focusLaneRef.current
+    if (fl >= 0 && fl < cached.length) {
+      if (s < 0) {
+        s = fl
+        e = fl + 1
+      } else {
+        s = Math.min(s, Math.max(0, fl - 1))
+        e = Math.max(e, Math.min(cached.length, fl + 2))
       }
     }
     if (s < 0) return
-    setLaneRange((r) => (r.s === s && r.e === e ? r : { s, e }))
+    if (laneRangeRef.current.s === s && laneRangeRef.current.e === e) return
+    laneRangeRef.current = { s, e }
+    const apply = (): void => setLaneRange({ s, e })
+    // 滚动时新挂载整条泳道是最大的 JS 长任务来源：放进 transition，React 18 可把挂载按时间片让出主线程
+    if (defer) startTransition(apply)
+    else apply()
   }, [])
 
   useEffect(() => {
     const main = document.querySelector<HTMLElement>('.tv-main')
     if (!main) return
-    const onScroll = (): void => syncLanes()
-    main.addEventListener('scroll', onScroll, { passive: true })
-    window.addEventListener('resize', onScroll)
+    const schedule = (): void => {
+      if (scrollRafRef.current) return
+      scrollRafRef.current = window.requestAnimationFrame(() => {
+        scrollRafRef.current = 0
+        syncLanes(true)
+      })
+    }
+    main.addEventListener('scroll', schedule, { passive: true })
+    window.addEventListener('resize', schedule)
     return () => {
-      main.removeEventListener('scroll', onScroll)
-      window.removeEventListener('resize', onScroll)
+      main.removeEventListener('scroll', schedule)
+      window.removeEventListener('resize', schedule)
+      if (scrollRafRef.current) {
+        window.cancelAnimationFrame(scrollRafRef.current)
+        scrollRafRef.current = 0
+      }
     }
   }, [syncLanes])
 
+  const onLanesFocus = useCallback(
+    (e: React.FocusEvent<HTMLDivElement>): void => {
+      const target = e.target as HTMLElement | null
+      const lane = target?.closest<HTMLElement>('[data-lane-idx]')
+      if (!lane) return
+      const idx = Number(lane.dataset.laneIdx)
+      if (!Number.isFinite(idx) || idx < 0) return
+      if (focusLaneRef.current === idx) return
+      focusLaneRef.current = idx
+      syncLanes(false)
+    },
+    [syncLanes]
+  )
+
+  const onLanesBlur = useCallback(
+    (e: React.FocusEvent<HTMLDivElement>): void => {
+      const next = e.relatedTarget as Node | null
+      const wrap = lanesRef.current
+      if (wrap && next && wrap.contains(next)) return
+      if (focusLaneRef.current === -1) return
+      focusLaneRef.current = -1
+      syncLanes(true)
+    },
+    [syncLanes]
+  )
+
   useLayoutEffect(() => {
-    setLaneRange((r) => {
-      const len = lanes.length
-      if (!len) return r
-      const s = Math.max(0, Math.min(r.s, len - 1))
-      const e = Math.max(Math.min(len, s + 1), Math.min(r.e, len))
-      return s === r.s && e === r.e ? r : { s, e }
-    })
-    syncLanes()
+    const len = lanes.length
+    if (!len) return
+    const r = laneRangeRef.current
+    const s = Math.max(0, Math.min(r.s, len - 1))
+    const e = Math.max(Math.min(len, s + 1), Math.min(r.e, len))
+    if (s !== r.s || e !== r.e) {
+      laneRangeRef.current = { s, e }
+      setLaneRange({ s, e })
+    }
+  }, [lanes.length])
+
+  // 泳道位置只在结构/行高变化时重新测量；滚动换窗口时不读布局、不触发布局抖动
+  useLayoutEffect(() => {
+    measureLaneTops()
+    // 首帧先只保证当前屏的泳道立刻显示，下一屏泳道放进 transition 随后挂载，避免返回首页时一帧塞入两整条泳道
+    syncLanes(true)
     const first = lanesRef.current?.querySelector<HTMLElement>('.tv-lane')
     const h = first?.offsetHeight ?? 0
     if (h > 40 && Math.abs(h - laneH) > 1) setLaneH(h)
-  }, [lanes.length, laneRange.s, laneRange.e, laneH, syncLanes])
+  }, [lanes.length, laneH, measureLaneTops, syncLanes])
 
   return (
     <div className="tv-home">
       <section className="tv-hero" aria-label="焦点推荐">
         {hero ? (
           <>
-            {!lite ? (
-              <>
-                <div
-                  className={`tv-hero-bg${heroBgBad ? ' fallback' : ''}`}
-                  style={heroBg && !heroBgBad ? { backgroundImage: `url("${heroBg.replace(/"/g, '\\"')}")` } : undefined}
-                >
-                  {heroBg && !heroBgBad ? (
-                    <img className="tv-hero-probe" src={heroBg} alt="" onError={() => setHeroBgBad(true)} />
-                  ) : null}
-                </div>
-                <div className="tv-hero-shade" />
-              </>
-            ) : null}
+            <div
+              className={`tv-hero-bg${heroBgBad ? ' fallback' : ''}`}
+              style={heroBg && !heroBgBad ? { backgroundImage: `url("${heroBg.replace(/"/g, '\\"')}")` } : undefined}
+            >
+              {heroBg && !heroBgBad ? (
+                <img className="tv-hero-probe" src={heroBg} alt="" onError={() => setHeroBgBad(true)} />
+              ) : null}
+            </div>
+            <div className="tv-hero-shade" />
             <div className="tv-hero-content">
               <div className="tv-hero-eyebrow">
                 <span>MovieSMX 精选</span>
@@ -492,18 +753,26 @@ export function TvHome({ lite = false }: { lite?: boolean }): JSX.Element {
                 </button>
               </div>
             </div>
-            {!lite ? (
-              <div className="tv-hero-dots" aria-label="推荐切换">
-                {heroItems.map((v, i) => (
-                  <button
-                    key={`${v.siteId}-${v.vodId}`}
-                    type="button"
-                    className={`tv-dot${i === heroIdx ? ' active' : ''}`}
-                    tabIndex={-1}
-                    aria-label={`第 ${i + 1} 个推荐`}
-                    onClick={() => setHeroIdx(i)}
-                  />
-                ))}
+            <div className="tv-hero-dots" aria-label="推荐切换">
+              {heroItems.map((v, i) => (
+                <button
+                  key={`${v.siteId}-${v.vodId}`}
+                  type="button"
+                  className={`tv-dot${i === heroIdx ? ' active' : ''}`}
+                  data-tv-focus
+                  tabIndex={-1}
+                  aria-label={`第 ${i + 1} 个推荐`}
+                  onClick={() => setHeroIdx(i)}
+                />
+              ))}
+            </div>
+            {heroItems.length > 1 ? (
+              <div className="tv-hero-progress" aria-hidden="true">
+                <i
+                  key={`${heroKey}-${heroIdx}`}
+                  style={{ animationDuration: `${HERO_INTERVAL}ms` }}
+                  onAnimationEnd={advanceHero}
+                />
               </div>
             ) : null}
           </>
@@ -527,10 +796,15 @@ export function TvHome({ lite = false }: { lite?: boolean }): JSX.Element {
         )}
       </section>
 
-      <div className="tv-home-lanes" ref={lanesRef}>
+      <div
+        className="tv-home-lanes"
+        ref={lanesRef}
+        onFocus={onLanesFocus}
+        onBlur={onLanesBlur}
+      >
         {lanes.map((lane, i) =>
           i >= laneRange.s && i < laneRange.e ? (
-            <Lane key={`${lane.key}-${lite ? 'lite' : 'std'}`} idx={i} title={lane.title} sub={lane.sub} items={lane.items} lite={lite} />
+            <Lane key={lane.key} idx={i} title={lane.title} sub={lane.sub} items={lane.items} />
           ) : (
             <div
               key={`${lane.key}-ghost`}

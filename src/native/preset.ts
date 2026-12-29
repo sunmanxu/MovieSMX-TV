@@ -36,18 +36,24 @@ export const PRESET_LIVE: { name: string; url: string }[] = [
 
 /**
  * 内置央视补充源：上游 txt 清单里只有 CCTV3/8/13/17，缺 CCTV1/2/5/6/7/9~12/14~16。
- * 这里把实测可播的 CCTV1~17 直链固定在包里，断网/上游缺频道时央视分组仍然完整。
+ * 这里把实测可播的 CCTV 直链固定在包里，断网/上游缺频道时央视分组仍然完整。
  * 放在上游分组前面合并，同名频道优先使用这里的可用线路。
+ *
+ * 2026-12-29 实测：
+ * - shangyan-livod-cdn.cmsrict.com 的 G_CCTV-{1..15,17}-HQ 全部是 H.264 + AAC、当前时段直播，
+ *   播放列表 10~160ms，单个 10 秒切片约 4~5MB、0.1~0.2s 下完，TV 端 hls.js 可直接播。
+ * - 219.147.245.238:25480 的 newlive 频道表里 hls/6 = CCTV5+（H.264 + AAC），TV 实测可播。
+ * - shangyan 的 G_CCTV-16-HQ 上游当前没有切片；38.75 的 cctv16hd 会 302 到慢速 CDN 且切片频繁 404，
+ *   暂时找不到稳定可播的 CCTV16 源，先不内置该频道。
+ * - 旧的 114.241.110.52:85 已 502 失效，不再使用。
  */
+const SHANGYAN_CCTV_BASE = 'http://shangyan-livod-cdn.cmsrict.com/gitv_live'
+const XINLIVE_HLS_BASE = 'http://219.147.245.238:25480/newlive/live/hls'
+
 export const PRESET_CCTV: { name: string; url: string }[] = [
-  // 实测平板端切片 0.2-0.9s 可下完的央视频道直链；channel 23 = CCTV5+
-  ...[
-    ['CCTV1', 1], ['CCTV2', 2], ['CCTV3', 3], ['CCTV4', 4], ['CCTV5', 5],
-    ['CCTV6', 6], ['CCTV7', 7], ['CCTV8', 8], ['CCTV9', 9], ['CCTV10', 10],
-    ['CCTV11', 11], ['CCTV12', 12], ['CCTV13', 13], ['CCTV14', 14], ['CCTV15', 15],
-    ['CCTV16', 16], ['CCTV17', 17], ['CCTV5+', 23]
-  ].map(([name, ch]) => ({
-    name: name as string,
-    url: `http://114.241.110.52:85/tsfile/live/${ch}/${1000 + (ch as number)}_1.m3u8?key=txiptv`
-  }))
+  ...[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 17].map((n) => ({
+    name: `CCTV${n}`,
+    url: `${SHANGYAN_CCTV_BASE}/G_CCTV-${n}-HQ/G_CCTV-${n}-HQ.m3u8`
+  })),
+  { name: 'CCTV5+', url: `${XINLIVE_HLS_BASE}/6/live.m3u8` }
 ]

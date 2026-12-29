@@ -66,6 +66,9 @@ interface Suggestion extends TitleEntry {
 }
 
 const pyCache = new Map<string, { full: string; init: string }>()
+// 搜索补全词库跨页面挂载缓存：避免每次进搜索都读缓存片单、重算拼音、走一遍漫威/DC 大接口
+const searchPoolCache: { at: number; pool: TitleEntry[] } = { at: 0, pool: [] }
+const SEARCH_POOL_TTL = 5 * 60 * 1000
 
 function pyKeys(name: string): { full: string; init: string } {
   const hit = pyCache.get(name)
@@ -242,6 +245,13 @@ export function TvSearch(): JSX.Element {
   /* 搜索补全词库：精选片单 + 漫威/DC 片池 + 首页缓存 + 播放历史 + 最近搜索 */
   useEffect(() => {
     let alive = true
+    if (Date.now() - searchPoolCache.at < SEARCH_POOL_TTL && searchPoolCache.pool.length) {
+      const map = new Map<string, TitleEntry>()
+      mergeTitles(map, searchPoolCache.pool)
+      mergeTitles(map, readRecent().map((name) => ({ name })))
+      setPool(Array.from(map.values()))
+      return
+    }
     const map = new Map<string, TitleEntry>()
     mergeTitles(map, CURATED.map((x) => ({ name: x.name })))
     mergeTitles(map, readCachedFeed('moviesmx.feed.movie'))
@@ -255,7 +265,13 @@ export function TvSearch(): JSX.Element {
       window.api.ip.feed('marvel').then((r) => mergeTitles(map, r.items ?? [])),
       window.api.ip.feed('dc').then((r) => mergeTitles(map, r.items ?? [])),
       window.api.library.history().then((groups) => mergeTitles(map, (groups ?? []).map((g) => ({ name: g.name }))))
-    ]).then(apply)
+    ]).then(() => {
+      if (!alive) return
+      const list = Array.from(map.values())
+      searchPoolCache.pool = list
+      searchPoolCache.at = Date.now()
+      setPool(list)
+    })
     return () => {
       alive = false
     }

@@ -11,11 +11,20 @@
  * - 本地聚合 < 1500 条：把弹弹 play 结果并入，去重并保留来源标识
  * - 本地聚合失败/为空：用弹弹 play 兜底
  * - 弹弹 play 先返回时最多再等本地聚合 2.5 秒，超时直接先用弹弹 play
- * 打开「仅使用弹弹 play」后完全不请求本地聚合。
+ * 动漫（typeName/classes 明确包含动漫类标签）不走融合：
+ * - 优先 Bangumi → 弹弹 play 官方签名接口 / withRelated=true
+ * - 弹弹 play 成功就直接用这一份，不合并本地聚合源，避免时间轴错位
+ * - 只有弹弹 play 失败或该集为空时才回退本地聚合兜底
+ * 打开「仅使用弹弹 play」后，非动漫完全不请求本地聚合。
  */
 
-import type { DanmakuHit, DanmakuItem, DanmakuResult } from '@shared/types'
-import { fetchDandanByTitle, fetchDandanFromAnime, searchDandanHits } from './dandan'
+import type { DanmakuFetchOptions, DanmakuHit, DanmakuItem, DanmakuResult } from '@shared/types'
+import {
+  fetchDandanByTitle,
+  fetchDandanFromAnime,
+  looksLikeAnimeMedia,
+  searchDandanHits
+} from './dandan'
 import { localDanmakuBase } from './localPorts'
 
 const LAN_BASE = 'http://192.168.31.144:9322'
@@ -33,6 +42,10 @@ const SRC_TIMEOUT = 8000
 
 /** 默认融合模式下，本地聚合弹幕数达到这个阈值就直接用本地，不再等弹弹 play */
 const FUSE_THRESHOLD = 1500
+/** 动漫链路等待弹弹 play 的预算；大集弹幕可到 1 万条，留够下载时间；失败/为空才回退本地聚合，不混源 */
+const ANIME_DD_WAIT = 46000
+/** 动漫回退本地聚合最多等多久，避免本地服务慢时一直卡在加载中 */
+const ANIME_LOCAL_WAIT = 10000
 /** 弹弹 play 先返回时，最多再等本地聚合这么久 */
 const WAIT_LOCAL_AFTER_DANDAN = 2500
 /** 缓存约 20 分钟 */
@@ -411,8 +424,13 @@ function pickKey(name: string, scope: 'all' | 'dandan' = scopeName()): string {
   return `${scope}:${normalTitle(name)}`
 }
 
-function cacheKey(name: string, epNo: number, scope: 'all' | 'dandan' = scopeName()): string {
-  return `${normalTitle(name)}|${epNo}|${scope}`
+function cacheKey(
+  name: string,
+  epNo: number,
+  scope: 'all' | 'dandan' = scopeName(),
+  suffix = ''
+): string {
+  return `${normalTitle(name)}|${epNo}|${scope}${suffix ? `|${suffix}` : ''}`
 }
 
 function clearTitleCache(name: string): void {
@@ -691,9 +709,14 @@ async function localAuto(name: string, epLabel: string, epIndex: number): Promis
 
 /* ------------------------------------------------------------ 弹弹 play 融合 */
 
-async function dandanAuto(name: string, epLabel: string, epIndex: number): Promise<DanmakuResult> {
+async function dandanAuto(
+  name: string,
+  epLabel: string,
+  epIndex: number,
+  options?: DanmakuFetchOptions
+): Promise<DanmakuResult> {
   try {
-    return await fetchDandanByTitle(name, epLabel, epIndex)
+    return await fetchDandanByTitle(name, epLabel, epIndex, options)
   } catch (err) {
     return { ok: false, count: 0, comments: [], error: `弹弹 play 没响应：${(err as Error).message}` }
   }
@@ -758,7 +781,8 @@ async function fetchDefault(
   title: string,
   epLabel: string,
   epIndex: number,
-  picked: Pick | undefined
+  picked: Pick | undefined,
+  options?: DanmakuFetchOptions
 ): Promise<DanmakuResult> {
   // 默认模式下手动指定了条目：以用户的选择为准（本地聚合 / 弹弹 play 两种 ID 分开保存）
   if (picked) {
@@ -772,7 +796,7 @@ async function fetchDefault(
   }
 
   const localP = localAuto(title, epLabel, epIndex)
-  const dandanP = dandanAuto(title, epLabel, epIndex)
+  const dandanP = dandanAuto(title, epLabel, epIndex, options)
   const first = await Promise.race([
     localP.then((r) => ({ who: 'local' as const, r })),
     dandanP.then((r) => ({ who: 'dandan' as const, r }))
@@ -800,6 +824,74 @@ async function fetchDefault(
   // 弹弹 play 先失败：等本地结果，本地有内容仍可用本地兜底
   const local = await localP
   return chooseFused(local, first.r)
+}
+
+function raceTimeout<T>(p: Promise<T>, ms: number): Promise<T | null> {
+  return new Promise<T | null>((resolve) => {
+    let done = false
+    const timer = setTimeout(() => {
+      if (!done) {
+        done = true
+        resolve(null)
+      }
+    }, ms)
+    p.then(
+      (v) => {
+        if (done) return
+        done = true
+        clearTimeout(timer)
+        resolve(v)
+      },
+      () => {
+        if (done) return
+        done = true
+        clearTimeout(timer)
+        resolve(null)
+      }
+    )
+  })
+}
+
+/**
+ * 动漫专用兜底顺序：
+ * 1. 手动指定优先（用户选的本地条目也尊重，不再改主意）
+ * 2. 弹弹 play 成功且非空 → 直接返回这一份，绝不合并本地聚合源
+ * 3. 弹弹 play 失败/为空/超时 → 本地聚合兜底
+ * 4. 两边都没拿到 → 汇总错误
+ */
+async function fetchAnimeDefault(
+  title: string,
+  epLabel: string,
+  epIndex: number,
+  picked: Pick | undefined,
+  options?: DanmakuFetchOptions
+): Promise<DanmakuResult> {
+  if (picked) {
+    if (picked.provider === 'dandan') {
+      const r = await fetchDandanFromAnime(picked.animeId, epLabel, epIndex, picked.animeTitle)
+      if (r.ok) return { ...r, picked: picked.animeTitle }
+    } else {
+      const r = await localFromAnime(picked.animeId, epLabel, epIndex, picked.animeTitle)
+      if (r.ok) return { ...r, picked: picked.animeTitle }
+    }
+  }
+
+  const dd = await raceTimeout(dandanAuto(title, epLabel, epIndex, options), ANIME_DD_WAIT)
+  if (dd && dd.ok && dd.count > 0) return dd
+
+  const local = await raceTimeout(localAuto(title, epLabel, epIndex), ANIME_LOCAL_WAIT)
+  if (local && local.ok && local.count > 0) return local
+
+  const errs = [
+    dd?.error || (dd === null ? '弹弹 play 请求超时' : ''),
+    local?.error || (local === null ? '本地聚合弹幕服务响应超时' : '')
+  ].filter(Boolean)
+  return {
+    ok: false,
+    count: 0,
+    comments: [],
+    error: errs.length ? errs.join('；') : '没找到弹幕'
+  }
 }
 
 /* ------------------------------------------------------------ 对外接口 */
@@ -867,21 +959,30 @@ export async function fetchDanmakuFrom(
 export async function fetchDanmaku(
   name: string,
   epLabel: string,
-  epIndex: number
+  epIndex: number,
+  options?: DanmakuFetchOptions
 ): Promise<DanmakuResult> {
   const title = name.trim()
   if (!title) return { ok: false, count: 0, comments: [], error: '没有片名，找不到弹幕' }
   const epNo = episodeNo(epLabel, epIndex)
   const scope = scopeName()
-  const key = cacheKey(title, epNo, scope)
+  const animePreferred = looksLikeAnimeMedia(options?.typeName, options?.classes)
+  const year = /(?:19|20)\d{2}/.exec(`${options?.year ?? ''} ${title}`)?.[0] ?? ''
+  const key = cacheKey(title, epNo, scope, `${year}|${animePreferred ? 'anime' : 'normal'}`)
   const hit = cache.get(key)
   if (hit && Date.now() - hit.at < CACHE_TTL) return hit.result
 
   loadPicks()
   const picked = pickCache.get(pickKey(title, scope))
 
+  if (animePreferred) {
+    const r = await fetchAnimeDefault(title, epLabel, epIndex, picked, options)
+    if (r.ok) cache.set(key, { at: Date.now(), result: r })
+    return r
+  }
+
   if (onlyDandan) {
-    // 仅使用弹弹 play：完全不请求本地多平台聚合
+    // 仅使用弹弹 play：非动漫完全不请求本地多平台聚合
     if (picked?.animeId) {
       const fromPick = await fetchDandanFromAnime(picked.animeId, epLabel, epIndex, picked.animeTitle)
       if (fromPick.ok) {
@@ -890,12 +991,12 @@ export async function fetchDanmaku(
         return res
       }
     }
-    const r = await dandanAuto(title, epLabel, epIndex)
+    const r = await dandanAuto(title, epLabel, epIndex, options)
     if (r.ok) cache.set(key, { at: Date.now(), result: r })
     return r
   }
 
-  const r = await fetchDefault(title, epLabel, epIndex, picked)
+  const r = await fetchDefault(title, epLabel, epIndex, picked, options)
   if (r.ok) cache.set(key, { at: Date.now(), result: r })
   return r
 }

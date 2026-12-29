@@ -48,7 +48,7 @@ async function request(
   url: string,
   responseType: 'text' | 'arraybuffer',
   o: HttpOpts
-): Promise<{ status: number; data: unknown }> {
+): Promise<{ status: number; data: unknown; url: string }> {
   const timeout = o.timeout ?? 12000
   if (native) {
     const res = await CapacitorHttp.request({
@@ -59,7 +59,7 @@ async function request(
       connectTimeout: timeout,
       readTimeout: timeout
     })
-    return { status: res.status, data: res.data }
+    return { status: res.status, data: res.data, url: res.url || url }
   }
   const ctl = new AbortController()
   const timer = setTimeout(() => ctl.abort(), timeout)
@@ -70,7 +70,7 @@ async function request(
       headers: baseHeaders(o)
     })
     const data = responseType === 'arraybuffer' ? await res.arrayBuffer() : await res.text()
-    return { status: res.status, data }
+    return { status: res.status, data, url: res.url || url }
   } finally {
     clearTimeout(timer)
   }
@@ -209,11 +209,19 @@ export async function httpRequestText(
   }
 }
 
-/** 取二进制：封面、m3u8 切片都走这里 */
-export async function httpBuffer(url: string, o: HttpOpts = {}): Promise<ArrayBuffer> {
+/** 取二进制，并保留跟随重定向后的最终 URL（m3u8 相对切片路径要按最终 URL 解析） */
+export async function httpBufferInfo(
+  url: string,
+  o: HttpOpts = {}
+): Promise<{ data: ArrayBuffer; url: string }> {
   const res = await request(url, 'arraybuffer', { timeout: 30000, ...o })
   if (res.status < 200 || res.status >= 300) throw new Error(`HTTP ${res.status}`)
-  return toArrayBuffer(res.data)
+  return { data: toArrayBuffer(res.data), url: res.url }
+}
+
+/** 取二进制：封面、m3u8 切片都走这里 */
+export async function httpBuffer(url: string, o: HttpOpts = {}): Promise<ArrayBuffer> {
+  return (await httpBufferInfo(url, o)).data
 }
 
 /** 取成 Blob（给 objectURL 用） */

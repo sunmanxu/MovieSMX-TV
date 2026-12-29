@@ -469,7 +469,7 @@ export function TvSettings(): JSX.Element {
           </div>
           <div className="tv-about-line">
             <b>MovieSMX TV</b>
-            <span>版本 {info?.version || '0.1.0'}</span>
+            <span>版本 {info?.version || '1.3.5'}</span>
             <span>独立电视端包名：cn.sunmanxu.moviesmx.tv</span>
           </div>
         </section>
