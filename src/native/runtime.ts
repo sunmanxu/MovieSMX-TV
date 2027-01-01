@@ -351,7 +351,7 @@ function linesFromRaw(raw: Record<string, unknown>, siteId: string): PlayLine[] 
   }))
 }
 
-function normalizeDetail(data: unknown, site: Site): VodDetail | null {
+function normalizeDetail(data: unknown, site: Site, askedVodId?: string): VodDetail | null {
   const d = data as { list?: unknown } | unknown[] | null
   const first = Array.isArray(d) ? d[0] : Array.isArray(d?.list) ? d.list[0] : null
   if (!first || typeof first !== 'object') return null
@@ -360,6 +360,9 @@ function normalizeDetail(data: unknown, site: Site): VodDetail | null {
   if (!raw.vod_name) raw.vod_name = String(rawObj.name ?? '')
   if (!raw.vod_id) raw.vod_id = String(rawObj.id ?? '')
   const base = toVod(raw, site.id, site.name)
+  // 有些脚本源的 detail 会把站内主键改写掉（如 4K专区 搜索给 k4:4347、详情回 4347，盘搜/玩偶带 @ 前缀也是），
+  // 详情页保存的 vodId 必须保持调用方传进来的那个，否则点播放时会用丢前缀的 id 再查一次，只能拿到兜底假线路
+  if (askedVodId) base.vodId = askedVodId
   if (base.pic) base.pic = normalizePicUrl(base.pic) || base.pic
   return { ...base, lines: linesFromRaw(rawObj, site.id) }
 }
@@ -438,20 +441,20 @@ export async function runtimeDetail(site: Site, vodId: string): Promise<VodDetai
   if (site.kind === 'html') return htmlDetail(site, vodId)
   if (site.kind === 'python') {
     const data = await callPythonSpider(site, 'detail', { id: vodId })
-    return normalizeDetail(data, site)
+    return normalizeDetail(data, site, vodId)
   }
   if (site.kind === 'jar') {
     const data = await spiderRequest(site, 'detail', { id: vodId })
-    return normalizeDetail(data, site)
+    return normalizeDetail(data, site, vodId)
   }
   if (site.kind === 'catpaw') {
     const { id, path: p } = parseCatPawApi(site.api)
     const port = await ensureCatPawPort(id)
     const data = await localJsonUrl(`http://127.0.0.1:${port}${p}/detail`, { id: vodId }, 15000)
-    return normalizeDetail(data, site)
+    return normalizeDetail(data, site, vodId)
   }
   const data = await callJs(site, 'detail', { id: vodId })
-  return normalizeDetail(data, site)
+  return normalizeDetail(data, site, vodId)
 }
 
 export interface RuntimePlayInfo {
