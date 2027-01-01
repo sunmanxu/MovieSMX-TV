@@ -521,7 +521,7 @@ public class UpdateService extends Service {
                     if (isStale(seq)) return DlResult.cancelled();
                     if (isPaused(seq)) return DlResult.paused(labels.get(i), out.exists() ? out.length() : offset);
                     if (isCancelled(seq)) return DlResult.cancelled();
-                    lastError = t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage();
+                    lastError = describeError(t);
                     Log.w(TAG, "line failed: " + labels.get(i) + " -> " + lastError);
                     offset = out.exists() ? out.length() : 0;
                     sleepQuiet(1200);
@@ -558,7 +558,7 @@ public class UpdateService extends Service {
             } catch (Throwable t) {
                 if (isStale(seq)) return DlResult.cancelled();
                 if (isPaused(seq)) return DlResult.paused(labels.get(pick), out.exists() ? out.length() : offset);
-                lastError = t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage();
+                lastError = describeError(t);
                 offset = out.exists() ? out.length() : 0;
                 sleepQuiet(2000);
             }
@@ -567,6 +567,15 @@ public class UpdateService extends Service {
         if (isPaused(seq)) return DlResult.paused(labels.get(bestIdx), out.exists() ? out.length() : offset);
         if (isCancelled(seq)) return DlResult.cancelled();
         return DlResult.fail(lastError);
+    }
+
+    /** 把底层异常翻成用户看得懂的话，别把 SocketTimeoutException 的 "timeout" 直接甩到弹窗上 */
+    private static String describeError(Throwable t) {
+        if (t instanceof java.net.SocketTimeoutException) return "线路超时，网络太慢或镜像不稳";
+        if (t instanceof java.net.UnknownHostException) return "解析不了下载地址（网络断了）";
+        if (t instanceof java.net.ConnectException) return "连不上下载线路";
+        String msg = t.getMessage();
+        return msg == null ? t.getClass().getSimpleName() : msg;
     }
 
     /**
@@ -583,7 +592,7 @@ public class UpdateService extends Service {
             if (isCancelled(seq)) throw new CancelledException();
             conn = (HttpURLConnection) new URL(urlStr).openConnection();
             conn.setConnectTimeout(6000);
-            conn.setReadTimeout(25000);
+            conn.setReadTimeout(12000);
             conn.setInstanceFollowRedirects(true);
             conn.setRequestProperty("User-Agent", "MovieSMX-Android");
             conn.setRequestProperty("Accept", "*/*");

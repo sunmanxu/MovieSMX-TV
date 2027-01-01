@@ -141,7 +141,10 @@ function StaticCard({ vod }: { vod: Vod }): JSX.Element {
       {...press}
       onClick={() => void open()}
       onKeyDown={(e) => {
-        if (e.key === 'Enter' || e.key === ' ') void open()
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault()
+          void open()
+        }
       }}
     >
       <Poster

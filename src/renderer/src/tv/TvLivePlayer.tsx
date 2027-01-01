@@ -29,14 +29,91 @@ export function TvLivePlayer(): JSX.Element {
   const [error, setError] = useState('')
   const [hud, setHud] = useState('')
   const [reloadTick, setReloadTick] = useState(0)
+  const [chromeShown, setChromeShown] = useState(true)
   const stageRef = useRef<HTMLDivElement>(null)
   const artRef = useRef<Artplayer | null>(null)
   const hudTimer = useRef(0)
+  const chromeTimer = useRef(0)
+  const brightnessRef = useRef(1)
 
   const flash = (text: string): void => {
     setHud(text)
     window.clearTimeout(hudTimer.current)
     hudTimer.current = window.setTimeout(() => setHud(''), 1800)
+  }
+
+  const bumpChrome = (): void => {
+    setChromeShown(true)
+    window.clearTimeout(chromeTimer.current)
+    chromeTimer.current = window.setTimeout(() => setChromeShown(false), 3200)
+  }
+
+  useEffect(() => {
+    try {
+      const saved = Number(localStorage.getItem('smx.brightness'))
+      if (Number.isFinite(saved) && saved >= 0.05 && saved <= 1) brightnessRef.current = saved
+    } catch {
+      /* ignore */
+    }
+    try {
+      const hasNative = typeof window.api.media?.getScreenBrightness === 'function'
+      if (hasNative) {
+        void window.api.media
+          .getScreenBrightness?.()
+          .then((n) => {
+            if (typeof n === 'number' && Number.isFinite(n) && n > 0) {
+              brightnessRef.current = Math.min(1, Math.max(0.05, n))
+            }
+          })
+          .catch(() => undefined)
+      }
+    } catch {
+      /* ignore */
+    }
+    bumpChrome()
+    return () => {
+      window.clearTimeout(chromeTimer.current)
+      window.clearTimeout(hudTimer.current)
+      try {
+        void window.api.media?.resetScreenBrightness?.()
+      } catch {
+        /* ignore */
+      }
+    }
+  }, [])
+
+  useEffect(() => {
+    if (status === 'ok') bumpChrome()
+    else setChromeShown(true)
+  }, [status, current.url])
+
+  const adjustBrightness = (delta: number): void => {
+    const next = Math.round(Math.min(1, Math.max(0.05, brightnessRef.current + delta)) * 100) / 100
+    brightnessRef.current = next
+    let native = false
+    try {
+      native = typeof window.api.media?.setScreenBrightness === 'function'
+    } catch {
+      native = false
+    }
+    if (native) {
+      try {
+        void window.api.media.setScreenBrightness?.(next)
+      } catch {
+        /* ignore */
+      }
+    }
+    const video = stageRef.current?.querySelector<HTMLVideoElement>('video')
+    if (video) {
+      if (native) video.style.filter = ''
+      else video.style.filter = `brightness(${(0.35 + next * 0.65).toFixed(3)})`
+    }
+    try {
+      localStorage.setItem('smx.brightness', String(next))
+    } catch {
+      /* ignore */
+    }
+    flash(`屏幕亮度 ${Math.round(next * 100)}%`)
   }
 
   useEffect(() => {
@@ -175,37 +252,43 @@ export function TvLivePlayer(): JSX.Element {
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
       if (e.defaultPrevented) return
-      if (e.key === 'Enter' || e.key === ' ' || e.key === 'MediaPlayPause') {
+      if (e.key === 'Enter') {
         e.preventDefault()
+        bumpChrome()
         if (status === 'error') {
           setReloadTick((n) => n + 1)
           return
         }
+      } else if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) {
+        bumpChrome()
       }
       const art = artRef.current
       if (!art) return
-      const video = (art as unknown as { video?: HTMLVideoElement }).video
       if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
-        if (!channels.length) return
         e.preventDefault()
+        adjustBrightness(e.key === 'ArrowUp' ? 0.05 : -0.05)
+      } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+        e.preventDefault()
+        if (!channels.length) return
         const idx = channels.findIndex((c) => c.url === current.url && c.name === current.name)
-        const nextIdx = (idx + (e.key === 'ArrowDown' ? 1 : -1) + channels.length) % channels.length
+        const nextIdx = (idx + (e.key === 'ArrowRight' ? 1 : -1) + channels.length) % channels.length
         const next = channels[nextIdx]
         if (next) {
+          try {
+            sessionStorage.setItem('mx.tv.liveReturnChannel', next.name)
+          } catch {
+            /* ignore */
+          }
           setCurrent(next)
           flash(`切换频道：${next.name}`)
         }
-      } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-        e.preventDefault()
-        const v = Math.min(1, Math.max(0, (video?.volume ?? 1) + (e.key === 'ArrowRight' ? 0.1 : -0.1)))
-        if (video) video.volume = v
-        flash(`音量 ${Math.round(v * 100)}%`)
-      } else if (e.key === 'Enter' || e.key === ' ' || e.key === 'MediaPlayPause') {
+      } else if (e.key === 'Enter') {
         art.toggle()
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [channels, current, status])
 
   const goBack = (): void => {
@@ -221,7 +304,7 @@ export function TvLivePlayer(): JSX.Element {
   return (
     <div className="tv-live-player">
       <div className="tv-live-stage" ref={stageRef} />
-      <div className="tv-live-top">
+      <div className={`tv-live-top${status === 'ok' && !chromeShown ? ' hidden' : ''}`}>
         <button type="button" className="tv-live-back" onClick={goBack} aria-label="返回直播列表">
           <Icon name="chevron-left" size={26} />
         </button>
@@ -229,7 +312,9 @@ export function TvLivePlayer(): JSX.Element {
           <b>{current.name}</b>
           {state.group ? <span>{state.group}</span> : null}
         </div>
-        <div className="tv-live-tip">{channels.length > 1 ? '上下键换台 · 左右键音量 · OK 暂停' : '左右键音量 · OK 暂停'}</div>
+        <div className="tv-live-tip">
+          {channels.length > 1 ? '左右键换台 · 上下键亮度 · OK 暂停' : '上下键亮度 · OK 暂停'}
+        </div>
       </div>
       {status === 'loading' ? (
         <div className="tv-live-status">

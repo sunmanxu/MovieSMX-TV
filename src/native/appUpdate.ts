@@ -32,6 +32,13 @@ const MIRRORS: { name: string; wrap: (u: string) => string }[] = [
   { name: 'GitHub 直连', wrap: (u) => u }
 ]
 
+/** 下载落盘文件名：优先用 Release 附件原名（TV 拆架构时 32/64 位文件名不同，避免互相覆盖） */
+function apkFileName(info: UpdateInfo, version: string): string {
+  const n = String(info.assetName || '').trim()
+  if (/\.apk$/i.test(n)) return n.replace(/[^A-Za-z0-9._-]/g, '_')
+  return `MovieSMX-Android-v${version || 'update'}.apk`
+}
+
 /** 按优先级生成线路表；rotate>0 时把前 rotate 条挪到末尾（手动换线用） */
 export function linesFor(assetUrl: string, rotate = 0): DlLine[] {
   const all = MIRRORS.map((m) => ({ name: m.name, url: m.wrap(assetUrl) }))
@@ -65,7 +72,7 @@ interface AppUpdateApi {
   cancel(): Promise<void>
   pause(): Promise<void>
   install(o: { path: string }): Promise<{ ok: boolean; error?: string; needPermission?: boolean }>
-  openInstallSettings(): Promise<void>
+  openInstallSettings(): Promise<{ ok?: boolean }>
   exists(o: { path: string }): Promise<{ exists: boolean; size?: number }>
   openUrl(o: { url: string }): Promise<void>
   addListener<T = unknown>(event: string, cb: (data: T) => void): Promise<{ remove: () => Promise<void> }>
@@ -244,6 +251,17 @@ function modeOf(v: unknown): DlMode | null {
   return v === 'patch' || v === 'full' ? v : null
 }
 
+/** 当前真实安装版本：TV 版版本号跟 package.json 统一版不同，不能用 APP_VERSION 比较 */
+async function installedVersion(): Promise<string> {
+  try {
+    const info = (await window.api.info()) as { version?: string } | null
+    if (info?.version) return info.version
+  } catch {
+    /* 取不到时退回构建版本 */
+  }
+  return APP_VERSION
+}
+
 /** App 启动时调一次：缓存里还有下好的包就把「安装」条挂回去 */
 export async function restoreDownloaded(): Promise<void> {
   if (state.phase !== 'idle' || !isNative()) return
@@ -255,7 +273,8 @@ export async function restoreDownloaded(): Promise<void> {
   }
   if (!rec?.path) return
   // 这个包已经装上（或比当前版本还旧）就别再挂「已下载」的条/弹层了
-  if (!rec.version || compareVersion(rec.version, APP_VERSION) <= 0) {
+  const current = await installedVersion()
+  if (!rec.version || compareVersion(rec.version, current) <= 0) {
     localStorage.removeItem(LAST_KEY)
     return
   }
@@ -307,7 +326,8 @@ export async function restorePartial(): Promise<void> {
     rec = null
   }
   if (!rec?.version || !rec.path) return
-  if (compareVersion(rec.version, APP_VERSION) <= 0) {
+  const current = await installedVersion()
+  if (compareVersion(rec.version, current) <= 0) {
     clearPartial()
     return
   }
@@ -509,7 +529,7 @@ async function startUpdateDownloadCore(
         expectedSize: info.patchSize ?? 0,
         fallbackLines: fullLines.map((l) => l.url),
         fallbackNames: fullLines.map((l) => l.name),
-        targetFileName: `MovieSMX-Android-v${version || 'update'}.apk`,
+        targetFileName: apkFileName(info, version),
         targetSize: info.size ?? 0
       })
       if (!res.ok) set({ phase: 'error', error: res.error ?? '增量更新没能开始' })
@@ -518,7 +538,7 @@ async function startUpdateDownloadCore(
       const res = await AppUpdate.download({
         lines: lines.map((l) => l.url),
         names: lines.map((l) => l.name),
-        fileName: `MovieSMX-Android-v${version || 'update'}.apk`,
+        fileName: apkFileName(info, version),
         expectedSize: info.size ?? 0
       })
       if (!res.ok) set({ phase: 'error', error: res.error ?? '下载没能开始' })
@@ -588,14 +608,16 @@ export async function resumeUpdate(): Promise<void> {
     }
     await bind()
     const sourceUrl = useFull ? info.assetUrl : (info.patchUrl as string)
-    const lines = linesFor(sourceUrl, state.lineIndex || 0)
+    // 续传时接着暂停前实际用的那条线路，而不是重新从第一条开始（手动换过线时尤其重要）
+    const rotate = rotateForLine(sourceUrl, state.lineName, state.lineIndex || 0)
+    const lines = linesFor(sourceUrl, rotate)
     set({ phase: 'running', speed: 0, error: '' })
     try {
       if (useFull) {
         const res = await AppUpdate.download({
           lines: lines.map((l) => l.url),
           names: lines.map((l) => l.name),
-          fileName: `MovieSMX-Android-v${ver || 'update'}.apk`,
+          fileName: apkFileName(info, ver),
           expectedSize: info.size ?? 0
         })
         if (!res.ok) set({ phase: 'error', error: res.error ?? '续传没能开始' })
@@ -609,7 +631,7 @@ export async function resumeUpdate(): Promise<void> {
           expectedSize: info.patchSize ?? 0,
           fallbackLines: fullLines.map((l) => l.url),
           fallbackNames: fullLines.map((l) => l.name),
-          targetFileName: `MovieSMX-Android-v${ver || 'update'}.apk`,
+          targetFileName: apkFileName(info, ver),
           targetSize: info.size ?? 0
         })
         if (!res.ok) set({ phase: 'error', error: res.error ?? '续传没能开始' })
@@ -623,6 +645,19 @@ export async function resumeUpdate(): Promise<void> {
   }
 }
 
+/** 根据当前实际线路名找到基础线路表里的起点；lineIndex 是相对当前旋转列表的下标，不能直接拿来轮换 */
+function rotateForLine(assetUrl: string, lineName: string, fallbackIndex = 0): number {
+  const all = linesFor(assetUrl, 0)
+  const name = String(lineName || '').trim()
+  if (name) {
+    const idx = all.findIndex((l) => l.name === name)
+    if (idx >= 0) return idx
+  }
+  const n = all.length
+  if (!n) return 0
+  return ((fallbackIndex % n) + n) % n
+}
+
 /** 换下一条线路重下 */
 export async function retryWithNextLine(): Promise<void> {
   if (!lastInfo || transition) return
@@ -631,7 +666,12 @@ export async function retryWithNextLine(): Promise<void> {
   try {
     const wasFull = state.mode === 'full'
     const notice = state.fallbackNote
-    const next = state.lineCount ? state.lineIndex + 1 : 1
+    const delta = deltaInfo(target)
+    const useFull = wasFull || !delta || !target.patchUrl
+    const sourceUrl = useFull ? (target.assetUrl as string) : (target.patchUrl as string)
+    const all = linesFor(sourceUrl, 0)
+    const current = rotateForLine(sourceUrl, state.lineName, state.lineIndex || 0)
+    const next = all.length ? (current + 1) % all.length : 1
     await cancelUpdateInternal()
     await startUpdateDownloadCore(target, next, { forceFull: wasFull, notice })
   } finally {
@@ -686,12 +726,13 @@ export async function installDownloaded(): Promise<string> {
   }
 }
 
-export async function openInstallPermission(): Promise<void> {
-  if (!isNative()) return
+export async function openInstallPermission(): Promise<boolean> {
+  if (!isNative()) return false
   try {
-    await AppUpdate.openInstallSettings()
+    const r = await AppUpdate.openInstallSettings()
+    return r?.ok !== false
   } catch {
-    /* 打不开设置页就等用户自己去系统设置 */
+    return false
   }
 }
 

@@ -8,13 +8,13 @@
   "license": "MIT",
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
+    "build": "vite build && node scripts/trim-nodejs.mjs",
     "typecheck": "tsc --noEmit",
     "delta": "python scripts/make-delta.py",
     "cap:sync": "cap sync android",
-    "apk": "vite build && cap sync android && cd android && gradlew.bat assembleUnifiedDebug",
-    "apk:unified": "vite build && cap sync android && cd android && gradlew.bat assembleUnifiedDebug",
-    "apk:tv": "vite build && cap sync android && cd android && gradlew.bat assembleTvDebug"
+    "apk": "npm run build && cap sync android && cd android && gradlew.bat assembleUnifiedDebug",
+    "apk:unified": "npm run build && cap sync android && cd android && gradlew.bat assembleUnifiedDebug",
+    "apk:tv": "npm run build && cap sync android && cd android && gradlew.bat assembleTvDebug"
   },
   "dependencies": {
     "@capacitor/android": "^8.6.2",

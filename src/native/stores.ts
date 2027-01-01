@@ -31,7 +31,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   homeShowSort: true,
   homeShowPicks: true,
   preflight: true,
-  bufferSec: 30,
+  bufferSec: 60,
   tmdbKey: '',
   aiBase: 'https://api.deepseek.com/v1',
   aiKey: '',
@@ -49,6 +49,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   danmakuLineGap: 2,
   danmakuSpeed: 100,
   danmakuNoOverlap: true,
+  playerStats: true,
+  playerStatsOpacity: 0.25,
+  tvSeekSec: 10,
   followNotify: true,
   followInterval: 30
 }
@@ -68,6 +71,11 @@ export async function bootStores(): Promise<void> {
   // 老存档没有后来新增的字段：补上默认值，避免 undefined 把开关/间隔带歪
   const loaded = settingsStore.get()
   const merged: AppSettings = { ...DEFAULT_SETTINGS, ...loaded }
+  // 旧版默认缓冲 30 秒（会随设置一起被写进存档），慢源根本扛不住：一次性迁到 60 秒
+  if (loaded?.bufferSecMigrated !== true) {
+    if (merged.bufferSec == null || merged.bufferSec <= 30) merged.bufferSec = 60
+    merged.bufferSecMigrated = true
+  }
   if (JSON.stringify(merged) !== JSON.stringify(loaded)) {
     settingsStore.set(merged)
     void settingsStore.flush()

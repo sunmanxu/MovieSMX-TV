@@ -23,7 +23,7 @@ import { httpJson, httpPostJson } from './http'
 
 const OFFICIAL_BASE = 'https://api.dandanplay.net/api'
 const MIRROR = 'https://api.danmaku.weeblify.app/ddp/v1?path='
-const BGM_UA = 'MovieSMX/1.3.5 (https://sunmanxu.cn)'
+const BGM_UA = 'MovieSMX/1.3.7 (https://sunmanxu.cn)'
 
 /**
  * 弹弹 play 客户端凭据：默认内置 PC 版同一套；可在本地覆盖

@@ -5,6 +5,8 @@ import { loadSubRaw } from './subtext'
 import { localRuntimeBase } from './localPorts'
 import { htmlDetail, htmlSearch } from './htmlRules'
 import { spiderRequest } from './spider'
+import { isBlockedCatPawSite } from './catPawPolicy'
+import { callPythonSpider } from './pythonRuntime'
 
 /**
  * 安卓脚本片源运行时：
@@ -176,14 +178,14 @@ export async function catPawSites(entryUrl: string): Promise<Site[]> {
     if (!/^https?:\/\//i.test(apiPath) && !apiPath.startsWith('/')) continue
     const path = apiPath.startsWith('/') ? apiPath : `/${apiPath}`
     const idPart = key || path
-    out.push({
+    const site = {
       id: `cat_${id}_${hashText(idPart)}`,
       name: (s.name || key || '猫源站点').trim(),
       api: `catpaw://${id}${path}`,
-      kind: 'catpaw',
-      enabled: true,
+      kind: 'catpaw' as const,
       syncedAt: stamp
-    })
+    }
+    out.push({ ...site, enabled: !isBlockedCatPawSite(site) })
   }
   return out
 }
@@ -366,6 +368,10 @@ function normalizeDetail(data: unknown, site: Site): VodDetail | null {
 
 export async function runtimeClasses(site: Site): Promise<{ id: string; pid: string; name: string }[]> {
   if (site.kind === 'html') return []
+  if (site.kind === 'python') {
+    const data = await callPythonSpider(site, 'home', { filter: false })
+    return normalizeClasses(data)
+  }
   if (site.kind === 'jar') {
     const data = await spiderRequest(site, 'home', {})
     return normalizeClasses(data)
@@ -382,6 +388,12 @@ export async function runtimeClasses(site: Site): Promise<{ id: string; pid: str
 
 export async function runtimeList(site: Site, pg: number, typeId?: string, timeout = 15000): Promise<Vod[]> {
   if (site.kind === 'html') return []
+  if (site.kind === 'python') {
+    const data = typeId
+      ? await callPythonSpider(site, 'category', { tid: typeId, pg: String(pg), filter: false, extend: '' })
+      : await callPythonSpider(site, 'home', { filter: false })
+    return normalizeList(data, site)
+  }
   if (site.kind === 'jar') {
     const data = typeId
       ? await spiderRequest(site, 'category', { id: typeId, page: pg, filters: {} })
@@ -404,6 +416,10 @@ export async function runtimeList(site: Site, pg: number, typeId?: string, timeo
 
 export async function runtimeSearch(site: Site, wd: string, timeout = 12000): Promise<Vod[]> {
   if (site.kind === 'html') return htmlSearch(site, wd, timeout)
+  if (site.kind === 'python') {
+    const data = await callPythonSpider(site, 'search', { wd, quick: true, pg: '1' })
+    return normalizeList(data, site)
+  }
   if (site.kind === 'jar') {
     const data = await spiderRequest(site, 'search', { wd, pg: '1', quick: false })
     return normalizeList(data, site)
@@ -420,6 +436,10 @@ export async function runtimeSearch(site: Site, wd: string, timeout = 12000): Pr
 
 export async function runtimeDetail(site: Site, vodId: string): Promise<VodDetail | null> {
   if (site.kind === 'html') return htmlDetail(site, vodId)
+  if (site.kind === 'python') {
+    const data = await callPythonSpider(site, 'detail', { id: vodId })
+    return normalizeDetail(data, site)
+  }
   if (site.kind === 'jar') {
     const data = await spiderRequest(site, 'detail', { id: vodId })
     return normalizeDetail(data, site)
@@ -434,7 +454,63 @@ export async function runtimeDetail(site: Site, vodId: string): Promise<VodDetai
   return normalizeDetail(data, site)
 }
 
-export async function runtimePlay(site: Site, flag: string, id: string): Promise<string> {
+export interface RuntimePlayInfo {
+  url: string
+  parse: number
+  headers?: Record<string, string>
+  kind: Site['kind'] | 'emby'
+}
+
+function parseHeaderMap(raw: unknown): Record<string, string> | undefined {
+  let obj: unknown = raw
+  if (typeof raw === 'string') {
+    const text = raw.trim()
+    if (!text) return undefined
+    if (!text.startsWith('{')) return undefined
+    try {
+      obj = JSON.parse(text)
+    } catch {
+      return undefined
+    }
+  }
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return undefined
+  const out: Record<string, string> = {}
+  for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
+    const key = k.trim()
+    if (!key || v === undefined || v === null) continue
+    const val = String(v).replace(/[\r\n]+/g, ' ').trim()
+    if (val) out[key] = val
+  }
+  return Object.keys(out).length ? out : undefined
+}
+
+function playInfoFromRaw(site: Site, data: unknown): RuntimePlayInfo {
+  const d =
+    data && typeof data === 'object'
+      ? (data as {
+          url?: unknown
+          data?: unknown
+          playUrl?: unknown
+          parse?: unknown
+          header?: unknown
+          headers?: unknown
+        })
+      : null
+  const url = typeof data === 'string' ? data : String(d?.url || d?.playUrl || d?.data || '').trim()
+  if (!url) throw new Error('Python 片源没有返回播放地址')
+  const parseRaw = d?.parse
+  const parse = parseRaw === undefined || parseRaw === null || parseRaw === '' ? 0 : Number(parseRaw) || 0
+  const h1 = parseHeaderMap(d?.header)
+  const h2 = parseHeaderMap(d?.headers)
+  const headers = h1 || h2 ? { ...(h1 ?? {}), ...(h2 ?? {}) } : undefined
+  return { url, parse, headers, kind: site.kind }
+}
+
+export async function runtimePlay(site: Site, flag: string, id: string): Promise<RuntimePlayInfo> {
+  if (site.kind === 'python') {
+    const data = await callPythonSpider(site, 'play', { flag, id, flags: '' })
+    return playInfoFromRaw(site, data)
+  }
   let data: unknown
   if (site.kind === 'html') throw new Error('网页规则站直接使用播放页地址，不需要脚本解析')
   if (site.kind === 'jar') {
@@ -453,5 +529,5 @@ export async function runtimePlay(site: Site, flag: string, id: string): Promise
   const d = data as { url?: string; data?: string } | string | null
   const url = typeof d === 'string' ? d : d?.url || d?.data || ''
   if (!url) throw new Error('片源没有返回播放地址')
-  return url
+  return { url, parse: 0, kind: site.kind }
 }

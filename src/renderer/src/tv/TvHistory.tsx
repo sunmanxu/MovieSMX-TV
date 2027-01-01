@@ -4,6 +4,7 @@ import type { HistoryGroup } from '@shared/types'
 import { Icon } from '@/components/Icon'
 import { loadLibrary, useStore } from '@/store'
 import { focusFirstTv } from './tvFocus'
+import { TvPoster } from './TvPoster'
 
 function progressOf(g: HistoryGroup): number {
   const it = g.items[0]
@@ -15,6 +16,7 @@ export function TvHistory(): JSX.Element {
   const navigate = useNavigate()
   const history = useStore((s) => s.history)
   const [items, setItems] = useState<HistoryGroup[]>(history)
+  const [sortMode, setSortMode] = useState<'recent' | 'oldest'>('recent')
 
   useEffect(() => {
     setItems(history)
@@ -25,7 +27,12 @@ export function TvHistory(): JSX.Element {
     focusFirstTv()
   }, [])
 
-  const groups = [...items].filter((g) => g.items?.length).sort((a, b) => (b.items[0]?.updatedAt ?? 0) - (a.items[0]?.updatedAt ?? 0))
+  const groups = [...items]
+    .filter((g) => g.items?.length)
+    .sort((a, b) => {
+      const diff = (a.items[0]?.updatedAt ?? 0) - (b.items[0]?.updatedAt ?? 0)
+      return sortMode === 'recent' ? -diff : diff
+    })
 
   // 历史记录异步加载完成后，如果当前没有焦点（原空状态按钮被替换掉），把焦点交给第一条记录
   useEffect(() => {
@@ -39,12 +46,20 @@ export function TvHistory(): JSX.Element {
           <span className="tv-eyebrow">继续观看</span>
           <h1>播放历史</h1>
         </div>
-        <div className="tv-head-actions">
-          <button type="button" className="tv-btn small" data-tv-focus onClick={() => navigate('/')}>
-            <Icon name="home" size={18} />
-            <span>返回首页</span>
-          </button>
-        </div>
+        {groups.length ? (
+          <div className="tv-head-actions">
+            <button
+              type="button"
+              className="tv-btn small tv-history-sort"
+              data-tv-focus
+              data-tv-left-target=".tv-history-card"
+              onClick={() => setSortMode((m) => (m === 'recent' ? 'oldest' : 'recent'))}
+            >
+              <Icon name="clock" size={18} />
+              <span>{sortMode === 'recent' ? '最近观看' : '最早观看'}</span>
+            </button>
+          </div>
+        ) : null}
       </div>
 
       {!groups.length ? (
@@ -75,11 +90,13 @@ export function TvHistory(): JSX.Element {
                 }}
               >
                 <span className="tv-history-pic">
-                  {g.pic || it?.pic ? (
-                    <img src={g.pic || it?.pic} alt="" loading="lazy" decoding="async" />
-                  ) : (
-                    <span className="tv-card-fallback">{g.name.slice(0, 2)}</span>
-                  )}
+                  <TvPoster
+                    src={g.pic || it?.pic}
+                    name={g.name}
+                    siteId={it?.siteId}
+                    vodId={it?.vodId}
+                    fallbackText={g.name}
+                  />
                   <span className="tv-history-badge">继续观看</span>
                   <span className="tv-history-play">
                     <Icon name="play" size={26} />

@@ -13,10 +13,12 @@ import type {
   VodDetail
 } from '@shared/types'
 import { CURATED, curatedRank } from '@shared/curated'
-import { detailSite, fetchText, listClasses, listSite, looksLikeMaccmsXml, searchSite, searchSiteFast } from './cms'
+import { decodeHtmlText, detailSite, fetchText, listClasses, listSite, looksLikeMaccmsXml, searchSite, searchSiteFast } from './cms'
 import { clearM3uCache, looksLikeM3u, m3uClasses, m3uDetail, m3uList, m3uSearch, validateM3uText } from './m3u'
-import { catPawSites, catPawWebsiteUrl, clearJsCache, prepareCatPawBundle, runtimeClasses, runtimeDetail, runtimeList, runtimePlay, runtimeSearch } from './runtime'
+import { catPawSites, catPawWebsiteUrl, clearJsCache, prepareCatPawBundle, runtimeClasses, runtimeDetail, runtimeList, runtimePlay, runtimeSearch, type RuntimePlayInfo } from './runtime'
 import { loadSubText } from './subtext'
+import { warmPythonScriptCache } from './pythonRuntime'
+import { embyDetail, embySearch, embyStream, getNasConfig } from './nas'
 import { catFilterActive, FILTER_CATS, genreTextMatches, matchCatFilter, normalizeCatFilter, type CatFilter, type FilterCat } from '@shared/catfilter'
 import { loadLive } from './live'
 import { PRESET_CCTV, PRESET_LIVE, PRESET_SITES } from './preset'
@@ -26,6 +28,7 @@ import { addPrivateFavorite, filterHiddenSubs, isPrivateModeActive, recordPrivat
 import { decodeConfigPayload } from './configDecode'
 import { normalizeHtmlRules } from './htmlRules'
 import { absoluteRuntimeUrl, setSpiderPeerResolver, spiderRuntimeStatus } from './spider'
+import { blockedCatPawSiteIds, isBlockedCatPawSite, normalizeBlockedCatPawSub, normalizeBlockedCatPawSubs } from './catPawPolicy'
 
 /* -------------------------------------------------------------- 订阅管理 */
 
@@ -176,6 +179,7 @@ function siteKindOf(s: TvBoxSite, api: string): Site['kind'] {
   if (raw.includes('bili')) return 'bili'
   if (/bilibili\.com/i.test(api)) return 'bili'
   if (/\.m3u8?(?:[?#]|$)/i.test(api)) return 'm3u'
+  if (/\.py(?:[?#]|$)/i.test(api)) return 'python'
   if (/\.m?js(?:[?#]|$)/i.test(api)) return 'drpy'
   return undefined
 }
@@ -260,14 +264,23 @@ function toSites(
       continue
     }
 
-    // 1. Python 规则源：TV 端没有内置 Python 运行时，保留并标注原因
+    // 1. Python 规则源：远程 .py 脚本交给内置 Chaquopy Python 运行时，脚本首次使用时下载并按哈希缓存
     if (
       /\.py(?:[?#]|$)/i.test(apiRaw) ||
       /\.py(?:[?#]|$)/i.test(apiResolved) ||
       /^py_/i.test(key) ||
       /^py_/i.test(apiRaw)
     ) {
-      unsupported('Python 规则源（TV 端暂无 Python 运行时，已自动跳过）')
+      if (/^https?:\/\//i.test(apiResolved)) {
+        out.push({
+          ...siteBase,
+          api: apiResolved,
+          kind: 'python',
+          ...(baseUrl ? { configUrl: baseUrl } : {})
+        })
+      } else {
+        unsupported('Python 规则源（缺少可访问的 .py 脚本地址）')
+      }
       continue
     }
 
@@ -529,6 +542,18 @@ async function parseConfigBody(
       typeof json.spider === 'string' ? json.spider : typeof json.spider === 'number' ? String(json.spider) : ''
     const sites = toSites(json.sites, stamp, sourceUrl, rootSpider)
     if (!sites.length) {
+      const apis = json.sites.map((s) => String((s && s.api) || '').trim()).filter(Boolean)
+      const cspCount = apis.filter((a) => /^csp_/i.test(a)).length
+      const pyCount = apis.filter((a) => /\.py(?:[?#]|$)/i.test(a)).length
+      const sample = [...new Set(apis.filter((a) => /^(?:csp_|jar|cat:|py:|drpy)/i.test(a)))].slice(0, 3).join('、')
+      if (pyCount) {
+        throw new Error(`这个配置里的 ${pyCount} 个 Python 站点缺少可访问的 .py 脚本地址${sample ? `（${sample}）` : ''}，暂时导入不了。`)
+      }
+      if (cspCount || sample) {
+        throw new Error(
+          `这个配置里有 ${json.sites.length} 个站点，但都缺少可用的 spider/jar 配置${sample ? `（${sample}）` : ''}，暂时无法初始化 Java Spider。`
+        )
+      }
       throw new Error(
         '这个配置里没有可用的站点（sites 里没有可识别的接口、脚本、Java Spider、网页规则或 M3U 地址）'
       )
@@ -553,10 +578,35 @@ interface LoadedSub {
   sites: Site[]
   live: { name: string; url: string }[]
   singleApi: boolean
-  sourceType: 'config' | 'single' | 'm3u' | 'catpaw' | 'js'
+  sourceType: 'config' | 'single' | 'm3u' | 'catpaw' | 'js' | 'python'
 }
 
 async function loadSubscription(clean: string, customName: string | undefined, stamp: number): Promise<LoadedSub> {
+  // 独立 .py 脚本订阅：直接识别为 Python 片源并缓存脚本
+  if (/\.py(?:[?#]|$)/i.test(clean)) {
+    const code = await loadSubText(clean, 20000)
+    if (!code.trim()) throw new Error('这个 Python 脚本是空的')
+    if (/^\s*<(?:!doctype|html)\b/i.test(code)) {
+      throw new Error('这个地址返回的是网页，不是 Python 脚本；可能地址失效了')
+    }
+    await warmPythonScriptCache(clean, code, stamp)
+    const name = customName?.trim() || clean.split(/[\\/]/).pop()?.replace(/\.py(?:[?#].*)?$/i, '') || 'Python 片源'
+    return {
+      sites: [
+        {
+          id: `py_${shortHash(clean)}`,
+          name,
+          api: clean,
+          kind: 'python',
+          enabled: true,
+          syncedAt: stamp
+        }
+      ],
+      live: [],
+      singleApi: false,
+      sourceType: 'python'
+    }
+  }
   // 猫源标准入口 .js.md5，或者直接填打包好的猫源 index.js
   if (/\.js\.md5(?:[?#]|$)/i.test(clean)) {
     const installed = await prepareCatPawBundle(clean)
@@ -614,7 +664,7 @@ function subDefaultName(clean: string, customName: string | undefined, loaded: L
       return '猫源'
     }
   }
-  return clean.split(/[\\/]/).pop()?.replace(/\.(?:json|m3u8?|txt|m?js|js\.md5)$/i, '') || '订阅'
+  return clean.split(/[\\/]/).pop()?.replace(/\.(?:json|m3u8?|txt|m?js|js\.md5|py)$/i, '') || '订阅'
 }
 
 export function listSubs(): Subscription[] {
@@ -691,14 +741,14 @@ export async function syncSub(id: string): Promise<Subscription> {
       ...s,
       id: oldNamed.get(`${s.api}|${s.name}`)?.id ?? old.get(s.api)?.id ?? s.id
     }))
-    const next: Subscription = {
+    const next = normalizeBlockedCatPawSub({
       ...sub,
       sites,
       live: loaded.live,
       syncedAt: stamp,
       error: undefined,
       sourceType: loaded.sourceType
-    }
+    })
     subsStore.update((list) => list.map((s) => (s.id === id ? next : s)))
     clearM3uCache()
     clearJsCache()
@@ -725,13 +775,17 @@ export async function subConfigUrl(id: string): Promise<string> {
 }
 
 /** 把 mxplay:// 选集参数换成脚本源的最终播放地址 */
-export async function resolveRuntimePlay(siteId: string, flag: string, id: string): Promise<string> {
+export async function resolveRuntimePlay(siteId: string, flag: string, id: string): Promise<RuntimePlayInfo> {
+  if (siteId === 'emby') {
+    const info = await embyStream(getNasConfig(), id)
+    return { url: info.url, parse: 0, headers: info.headers, kind: 'emby' }
+  }
   const site = subsStore.get().flatMap((s) => s.sites).find((x) => x.id === siteId) ?? activeSites().find((x) => x.id === siteId)
   if (!site) throw new Error('找不到对应的片源站点，可能订阅已被删除')
   if (site.kind === 'm3u') {
     const d = await m3uDetail(site, id)
     const ep = d?.lines.flatMap((l) => l.episodes).find((e) => e.name === flag) ?? d?.lines.flatMap((l) => l.episodes).find((e) => e.url === id)
-    if (ep?.url) return ep.url
+    if (ep?.url) return { url: ep.url, parse: 0, kind: 'm3u' }
     throw new Error('M3U 片源里找不到这一集')
   }
   if (isScriptSite(site)) return runtimePlay(site, flag, id)
@@ -742,7 +796,7 @@ export function activeSites(): Site[] {
   const list = filterHiddenSubs(subsStore.get())
     .filter((s) => s.enabled)
     .flatMap((s) => s.sites)
-    .filter((s) => s.enabled)
+    .filter((s) => s.enabled && !isBlockedCatPawSite(s))
   return byRank(list)
 }
 
@@ -762,7 +816,8 @@ function isScriptSite(site: Site): boolean {
     site.kind === 'xbpq' ||
     site.kind === 'catpaw' ||
     site.kind === 'jar' ||
-    site.kind === 'html'
+    site.kind === 'html' ||
+    site.kind === 'python'
   )
 }
 
@@ -935,10 +990,16 @@ export function homeCached(): HomeSection[] {
     const data = JSON.parse(raw) as { at?: number; sections?: HomeSection[] }
     if (!data.at || Date.now() - data.at > 3 * 86400_000) return []
     if (Array.isArray(data.sections)) {
+      const blockedIds = blockedCatPawSiteIds(subsStore.get())
       return data.sections
         .map((s) => {
           if (isBlockedType(s.title)) return { ...s, items: [] }
-          return { ...s, items: (s.items ?? []).filter((v) => !isBlockedType(v.typeName)) }
+          return {
+            ...s,
+            items: (s.items ?? []).filter(
+              (v) => !isBlockedType(v.typeName) && !blockedIds.has(v.siteId)
+            )
+          }
         })
         .filter((s) => s.items?.length)
     }
@@ -1065,37 +1126,93 @@ function pickFilterTypes(bucket: FilterCat, types: SiteClass[], filter: CatFilte
 }
 
 /** 筛选时把各站该分类的完整片单拉回来再过滤（不是只过滤当前已加载的一页） */
-async function buildFilteredPool(bucket: FilterCat, filter: CatFilter): Promise<Vod[]> {
+const FILTER_POOL_TTL = 10 * 60_000
+const filterPoolProgress = new Map<string, Vod[]>()
+const filterPoolListeners = new Map<string, Set<(pool: Vod[]) => void>>()
+
+function notifyFilterPool(key: string, pool: Vod[]): void {
+  filterPoolProgress.set(key, pool)
+  const set = filterPoolListeners.get(key)
+  if (!set) return
+  for (const fn of set) {
+    try {
+      fn(pool)
+    } catch {
+      /* 单个监听器异常不影响聚合 */
+    }
+  }
+}
+
+function withSoftTimeout<T>(job: Promise<T>, ms: number, fallback: T): Promise<T> {
+  return new Promise((resolve) => {
+    let done = false
+    const timer = window.setTimeout(() => {
+      if (!done) {
+        done = true
+        resolve(fallback)
+      }
+    }, ms)
+    job.then(
+      (v) => {
+        if (!done) {
+          done = true
+          window.clearTimeout(timer)
+          resolve(v)
+        }
+      },
+      () => {
+        if (!done) {
+          done = true
+          window.clearTimeout(timer)
+          resolve(fallback)
+        }
+      }
+    )
+  })
+}
+
+async function buildFilteredPool(bucket: FilterCat, filter: CatFilter, key: string): Promise<Vod[]> {
   const sites = activeSites().slice(0, 6)
   if (!sites.length) return []
-  const infos = await Promise.all(
-    sites.map(async (site) => {
-      try {
-        const types = await siteClasses(site)
-        return { site, typeIds: pickFilterTypes(bucket, types, filter) }
-      } catch {
-        return { site, typeIds: [] as string[] }
-      }
-    })
-  )
-  const combos: { site: Site; typeId: string }[] = []
-  for (const info of infos) {
-    if (info.typeIds.length) for (const typeId of info.typeIds) combos.push({ site: info.site, typeId })
-    else combos.push({ site: info.site, typeId: '' })
-  }
-  if (!combos.length) return []
+  filterPoolProgress.delete(key)
 
   const seenItem = new Set<string>()
   const byName = new Map<string, Vod>()
   const collected: Vod[] = []
-  const absorb = (vod: Vod): void => {
-    if (!vod.pic) return
-    if (isBlockedType(vod.typeName)) return
+  let lastEmit = 0
+  let emitTimer = 0
+  let finished = false
+  const emit = (force = false): void => {
+    if (finished) return
+    const run = (): void => {
+      emitTimer = 0
+      lastEmit = Date.now()
+      notifyFilterPool(key, collected.slice())
+    }
+    if (force) {
+      if (emitTimer) {
+        window.clearTimeout(emitTimer)
+        emitTimer = 0
+      }
+      run()
+      return
+    }
+    if (Date.now() - lastEmit >= 160) {
+      run()
+      return
+    }
+    if (!emitTimer) emitTimer = window.setTimeout(run, 160)
+  }
+  const absorb = (vod: Vod): boolean => {
+    if (finished) return false
+    if (!vod.pic) return false
+    if (isBlockedType(vod.typeName)) return false
+    if (!matchCatFilter(vod, filter)) return false
     const ik = `${vod.siteId}-${vod.vodId}`
-    if (seenItem.has(ik)) return
+    if (seenItem.has(ik)) return false
     let nk = nameKey(vod.name)
     if (vod.year) nk += `#${vod.year}`
-    if (!nk) return
+    if (!nk) return false
     const kept = byName.get(nk)
     if (kept) {
       if (!kept.score && vod.score) kept.score = vod.score
@@ -1105,37 +1222,115 @@ async function buildFilteredPool(bucket: FilterCat, filter: CatFilter): Promise<
       if (!kept.typeName && vod.typeName) kept.typeName = vod.typeName
       if (!kept.remarks && vod.remarks) kept.remarks = vod.remarks
       seenItem.add(ik)
-      return
+      return false
     }
     seenItem.add(ik)
     byName.set(nk, vod)
     collected.push(vod)
+    return true
   }
 
   const maxPages = bucket === 'doc' ? 3 : 4
-  for (let pg = 1; pg <= maxPages; pg++) {
-    const wave = await Promise.all(
-      combos.slice(0, 24).map((c) =>
-        cached(`catf:${c.site.id}:${c.typeId}:${pg}`, 5 * 60_000, () =>
-          listAny(c.site, pg, c.typeId || undefined, 6500)
-        ).catch(() => [] as Vod[])
+  let stopped = false
+  // 每个站独立跑：分类表和片单谁先回来谁先广播，慢站不再卡住整页空白
+  const tasks = sites.map(async (site) => {
+    let types: SiteClass[] = []
+    try {
+      types = await withSoftTimeout(siteClasses(site), 4500, [])
+    } catch {
+      return
+    }
+    const typeIds = pickFilterTypes(bucket, types, filter)
+    const typeList = typeIds.length ? typeIds : ['']
+    for (let pg = 1; pg <= maxPages && !stopped; pg++) {
+      const lists = await Promise.all(
+        typeList.slice(0, 6).map(async (typeId) => {
+          try {
+            return await cached(`catf:${site.id}:${typeId}:${pg}`, 5 * 60_000, () =>
+              withSoftTimeout(listAny(site, pg, typeId || undefined, 6500), 7000, [])
+            )
+          } catch {
+            return [] as Vod[]
+          }
+        })
       )
-    )
-    for (const list of wave) for (const vod of list) absorb(vod)
-    const matched = collected.filter((v) => matchCatFilter(v, filter)).length
-    if (matched >= 120) break
-  }
-  return collected.filter((v) => matchCatFilter(v, filter))
+      if (stopped) break
+      let added = false
+      for (const list of lists) {
+        for (const vod of list) if (absorb(vod)) added = true
+      }
+      if (added) emit()
+      if (collected.length >= 120) {
+        stopped = true
+        break
+      }
+    }
+  })
+  // 总时限兜底：慢站/脚本源卡住时先把已经汇总到的片单交出去，避免“正在继续汇总”一直挂着
+  return new Promise<Vod[]>((resolve) => {
+    let holdTimer = 0
+    const finish = (): void => {
+      if (finished) return
+      finished = true
+      stopped = true
+      window.clearTimeout(holdTimer)
+      if (emitTimer) {
+        window.clearTimeout(emitTimer)
+        emitTimer = 0
+      }
+      lastEmit = Date.now()
+      notifyFilterPool(key, collected.slice())
+      resolve(collected)
+    }
+    holdTimer = window.setTimeout(finish, 9000)
+    Promise.all(tasks).then(finish, finish)
+  })
 }
 
-async function categoryFilteredFeed(bucket: FilterCat, page: number, filter: CatFilter): Promise<{ items: Vod[]; hasMore: boolean }> {
-  const sig = `${filter.year}|${filter.region}|${filter.genre}`
-  const pool = await cached(`catfilter:${bucket}:${sig}`, 10 * 60_000, () => buildFilteredPool(bucket, filter))
-  const ordered = shuffled(pool, feedSeed)
+function sliceFilteredFeed(pool: Vod[], page: number): { items: Vod[]; hasMore: boolean } {
   const start = Math.max(0, page) * 30
   return {
-    items: ordered.slice(start, start + 30),
-    hasMore: ordered.length > start + 30
+    items: pool.slice(start, start + 30),
+    hasMore: pool.length > start + 30
+  }
+}
+
+async function categoryFilteredFeed(
+  bucket: FilterCat,
+  page: number,
+  filter: CatFilter,
+  onPartial?: (feed: { items: Vod[]; hasMore: boolean }) => void
+): Promise<{ items: Vod[]; hasMore: boolean }> {
+  const sig = `${filter.year}|${filter.region}|${filter.genre}`
+  const cacheKey = `catfilter:${bucket}:${sig}`
+  const hit = cache.get(cacheKey)
+  const fresh = Boolean(hit && Date.now() - hit.at < FILTER_POOL_TTL)
+  const poolPromise = cached(cacheKey, FILTER_POOL_TTL, () => buildFilteredPool(bucket, filter, cacheKey))
+  let listener: ((pool: Vod[]) => void) | null = null
+  if (page === 0 && onPartial && !fresh) {
+    listener = (pool: Vod[]): void => {
+      const feed = sliceFilteredFeed(pool, 0)
+      if (feed.items.length) onPartial(feed)
+    }
+    let set = filterPoolListeners.get(cacheKey)
+    if (!set) {
+      set = new Set()
+      filterPoolListeners.set(cacheKey, set)
+    }
+    set.add(listener)
+    const progress = filterPoolProgress.get(cacheKey)
+    if (progress?.length) listener(progress)
+  }
+  try {
+    const pool = await poolPromise
+    if (listener) listener(pool)
+    return sliceFilteredFeed(pool, page)
+  } finally {
+    if (listener) {
+      const set = filterPoolListeners.get(cacheKey)
+      set?.delete(listener)
+      if (set && !set.size) filterPoolListeners.delete(cacheKey)
+    }
   }
 }
 
@@ -1147,7 +1342,13 @@ export async function categoryFeed(
 ): Promise<{ items: Vod[]; hasMore: boolean }> {
   const filter = normalizeCatFilter(rawFilter)
   if ((FILTER_CATS as readonly string[]).includes(bucket) && catFilterActive(filter)) {
-    return categoryFilteredFeed(bucket as FilterCat, Math.max(0, Math.floor(page)), filter)
+    const safePage = Math.max(0, Math.floor(page))
+    return categoryFilteredFeed(
+      bucket as FilterCat,
+      safePage,
+      filter,
+      safePage === 0 ? onPartial : undefined
+    )
   }
   const sites = activeSites().slice(0, 6)
   if (!sites.length) return { items: [], hasMore: false }
@@ -1485,6 +1686,18 @@ export async function curatedMixPicks(
 
 /* ------------------------------------------------------------------ 搜索 */
 
+function titleYearTag(name: string): string {
+  const m = name.trim().match(/[（(]\s*((?:19|20)\d{2})\s*[)）]\s*$/)
+  return m ? m[1] : ''
+}
+
+function stripTitleYearTag(name: string): string {
+  return name
+    .trim()
+    .replace(/\s*[（(]\s*(?:19|20)\d{2}\s*[)）]\s*$/, '')
+    .trim()
+}
+
 export function nameKey(name: string): string {
   return name
     .replace(/[\s·:：\-—_,，.。!！?？'"“”‘’()（）[\]【】《》〈〉「」『』]/g, '')
@@ -1497,6 +1710,16 @@ export function cleanSearchKeyword(raw: string): string {
     .replace(/[《》〈〉「」『』【】\[\]"“”'‘’]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
+}
+
+/** 脚本源/Emby 返回的文本也可能带 HTML 实体，展示和片名去重前统一清理 */
+function cleanVodText(v: Vod): Vod {
+  const name = decodeHtmlText(v.name ?? '').replace(/\s+/g, ' ').trim()
+  const remarks = decodeHtmlText(v.remarks ?? '').replace(/\s+/g, ' ').trim()
+  const typeName = decodeHtmlText(v.typeName ?? '').trim()
+  const sub = decodeHtmlText(v.sub ?? '').replace(/\s+/g, ' ').trim()
+  if (name === v.name && remarks === v.remarks && typeName === v.typeName && sub === v.sub) return v
+  return { ...v, name, remarks, typeName, sub }
 }
 
 function bundleOf(all: Vod[]): VodBundle[] {
@@ -1552,10 +1775,23 @@ export async function search(
   if (!keyword) return []
   const sites = activeSites()
   const all: Vod[] = []
-  await Promise.all(
-    sites.map(async (site) => {
+  const embyJob = (async () => {
+    const cfg = getNasConfig()
+    if (!cfg.url) return
+    try {
+      const list = (await embySearch(cfg, keyword)).map(cleanVodText)
+      if (list.length) {
+        all.push(...list)
+        onChunk?.(bundleOf(all))
+      }
+    } catch {
+      /* Emby 离线不影响订阅站搜索 */
+    }
+  })()
+  await Promise.all([
+    ...sites.map(async (site) => {
       try {
-        const list = (await searchAny(site, keyword)).filter((v) =>
+        const list = (await searchAny(site, keyword)).map(cleanVodText).filter((v) =>
           isSearchRelevant(v, keyword)
         )
         if (list.length) {
@@ -1565,8 +1801,9 @@ export async function search(
       } catch {
         /* 单个站点挂了不影响其他 */
       }
-    })
-  )
+    }),
+    embyJob
+  ])
   return bundleOf(all)
 }
 
@@ -1586,12 +1823,14 @@ export function quickSearch(wd: string): Promise<VodBundle[]> {
   const target = nameKey(keyword)
   const job = new Promise<VodBundle[]>((resolve) => {
     const sites = activeSites()
-    if (!sites.length) {
+    const embyCfg = getNasConfig()
+    const embyOn = Boolean(embyCfg.url && (embyCfg.type === 'emby' || embyCfg.type === 'jellyfin'))
+    if (!sites.length && !embyOn) {
       resolve([])
       return
     }
     const all: Vod[] = []
-    let left = sites.length
+    let left = sites.length + (embyOn ? 1 : 0)
     let done = false
     let timer = 0
     const finish = (): void => {
@@ -1608,10 +1847,25 @@ export function quickSearch(wd: string): Promise<VodBundle[]> {
       resolve(out)
     }
     timer = window.setTimeout(finish, 4500)
+    if (embyOn) {
+      embySearch(embyCfg, keyword)
+        .then((raw) => {
+          const list = raw.map(cleanVodText).filter((v) => isSearchRelevant(v, keyword))
+          if (list.length) {
+            all.push(...list)
+            if (list.some((v) => nameKey(v.name) === target)) finish()
+          }
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          left -= 1
+          if (left <= 0) finish()
+        })
+    }
     for (const site of sites) {
       searchAnyFast(site, keyword, 4200)
         .then((raw) => {
-          const list = raw.filter((v) => isSearchRelevant(v, keyword))
+          const list = raw.map(cleanVodText).filter((v) => isSearchRelevant(v, keyword))
           if (list.length) {
             all.push(...list)
             // 任意站已经返回同名条目就立刻交卷，不再等卡死的站点拖满 4.5 秒
@@ -1719,6 +1973,7 @@ function fallbackDetail(name: string, skipSiteId: string, skipVodId: string): Pr
 }
 
 export async function detail(siteId: string, vodId: string, hintName = '', force = false): Promise<VodDetail | null> {
+  if (siteId === 'emby') return embyDetail(getNasConfig(), vodId)
   const site = activeSites().find((s) => s.id === siteId)
   if (!site) throw new Error('站点不存在或已被禁用')
   const key = `detail:${siteId}:${vodId}`
@@ -1780,6 +2035,15 @@ export async function detail(siteId: string, vodId: string, hintName = '', force
 }
 
 export async function playPayload(siteId: string, vodId: string, hintName = ''): Promise<PlayPayload> {
+  if (siteId === 'emby') {
+    try {
+      const vod = await detail('emby', vodId, hintName)
+      if (!vod) return { detail: null, others: [], error: 'Emby 没返回这部影片' }
+      return { detail: vod, others: [] }
+    } catch (e) {
+      return { detail: null, others: [], error: String((e as Error)?.message || 'Emby 连接失败') }
+    }
+  }
   const site = activeSites().find((s) => s.id === siteId)
   if (!site) return { detail: null, others: [], error: '站点不存在或已被禁用' }
   let vod: VodDetail | null = null
@@ -1794,11 +2058,15 @@ export async function playPayload(siteId: string, vodId: string, hintName = ''):
 }
 
 export async function otherSources(siteId: string, vodId: string, name: string): Promise<Vod[]> {
+  if (siteId === 'emby') return []
   const clean = name.trim()
   if (!clean) return []
   const sites = activeSites()
   if (!sites.length) return []
   const target = nameKey(clean)
+  const targetBase = nameKey(stripTitleYearTag(clean))
+  const targetYear = titleYearTag(clean)
+  const searchName = stripTitleYearTag(clean) || clean
   const found: Vod[] = []
   // 换片源需要搜“目前所有片源”：不能走 quickSearch（它命中一个同名就提前结束），
   // 这里并行问全部启用站点，单站封顶 6 秒、总时长封顶 7 秒，避免慢站拖死界面。
@@ -1814,10 +2082,21 @@ export async function otherSources(siteId: string, vodId: string, name: string):
     }
     timer = window.setTimeout(finish, 7000)
     for (const site of sites) {
-      searchAnyFast(site, clean, 6000)
+      searchAnyFast(site, searchName, 6000)
         .then((raw) => {
           if (done) return
-          const exact = raw.filter((v) => nameKey(v.name) === target)
+          const exact = raw.map(cleanVodText).filter((v) => {
+            if (nameKey(v.name) === target) return true
+            // 「罗小黑战记（2011）」这类片名带年份的，允许按基础片名匹配同年份/剧集源，
+            // 但年份明确不同（如 2019 电影版）或只标正片不标集数的不能混进来
+            if (!targetYear) return false
+            const vn = v.name ?? ''
+            if (nameKey(stripTitleYearTag(vn)) !== targetBase) return false
+            const vy = String(v.year ?? '').trim() || titleYearTag(vn)
+            if (vy && vy !== targetYear) return false
+            if (!vy && !/集|更新|完结/.test(v.remarks ?? '')) return false
+            return true
+          })
           if (exact.length) found.push(...exact)
         })
         .catch(() => undefined)
@@ -1996,7 +2275,15 @@ export function seedPreset(): void {
  * 工程版专属内置猫源：只有构建期通过 .internal-sources.json 注入了地址才生效。
  * 公共发布构建里 __INTERNAL_CATPAW_URL__ 恒为空字符串，不会创建这个订阅。
  */
+/** 启动时把已保存订阅里被关闭的猫源 B 站短视频/课堂子源归位为关闭 */
+export function enforceBlockedCatPawSites(): void {
+  const current = subsStore.get()
+  const next = normalizeBlockedCatPawSubs(current)
+  if (next !== current) subsStore.set(next)
+}
+
 export async function ensureInternalCatPaw(): Promise<void> {
+  enforceBlockedCatPawSites()
   const url = typeof __INTERNAL_CATPAW_URL__ === 'string' ? __INTERNAL_CATPAW_URL__ : ''
   if (!url) return
   const existing = subsStore.get().find((s) => s.url === url)

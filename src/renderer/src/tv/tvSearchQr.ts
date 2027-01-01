@@ -18,6 +18,10 @@ export interface TvSettingsQrValues {
   tmdbKey: string
   subUrl: string
   subName: string
+  embyUrl: string
+  embyUser: string
+  embyPass: string
+  embyKey: string
 }
 
 export interface TvSettingsQrEvent {
@@ -25,6 +29,10 @@ export interface TvSettingsQrEvent {
   subUrl: string
   subName: string
   addedSub: boolean
+  embyUrl: string
+  embyUser: string
+  embyPass: string
+  embyKey: string
 }
 
 interface TvSearchQrNativePlugin {

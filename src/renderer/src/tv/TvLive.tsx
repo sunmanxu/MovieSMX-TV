@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import type { LiveChannel, LiveGroup } from '@shared/types'
 import { Icon } from '@/components/Icon'
-import { focusFirstTv } from './tvFocus'
+import { focusFirstTv, focusTvElement } from './tvFocus'
 
 function groupLabel(name: string): string {
   const parts = name.split('·').filter(Boolean)
@@ -20,6 +20,7 @@ function isRealChannel(c: LiveChannel): boolean {
 }
 
 const LIVE_CAT_KEY = 'mx.tv.liveCat'
+const LIVE_RETURN_CH_KEY = 'mx.tv.liveReturnChannel'
 
 function readLiveCat(): string {
   try {
@@ -94,24 +95,32 @@ export function TvLive(): JSX.Element {
   }, [selected])
 
   useEffect(() => {
-    if (!loading) focusFirstTv()
+    if (loading) return
+    let wanted = ''
+    try {
+      wanted = sessionStorage.getItem(LIVE_RETURN_CH_KEY) || ''
+      if (wanted) sessionStorage.removeItem(LIVE_RETURN_CH_KEY)
+    } catch {
+      /* ignore */
+    }
+    const timer = window.setTimeout(() => {
+      // 从直播播放页返回时把焦点送回刚才观看的频道卡，而不是停在左侧分类栏
+      if (wanted) {
+        const cards = document.querySelectorAll<HTMLElement>('.tv-channel-card[data-channel-name]')
+        for (let i = 0; i < cards.length; i++) {
+          if (cards[i].dataset.channelName === wanted) {
+            focusTvElement(cards[i])
+            return
+          }
+        }
+      }
+      focusFirstTv()
+    }, 60)
+    return () => window.clearTimeout(timer)
   }, [loading, active?.name])
 
   return (
     <div className="tv-page tv-live-page">
-      <div className="tv-page-head">
-        <div>
-          <span className="tv-eyebrow">电视直播</span>
-          <h1>直播频道</h1>
-        </div>
-        <div className="tv-head-actions">
-          <button type="button" className="tv-btn small" data-tv-focus onClick={() => setRefreshTick((n) => n + 1)}>
-            <Icon name="refresh" size={18} />
-            <span>重新拉取</span>
-          </button>
-        </div>
-      </div>
-
       {loading && !cats.length ? (
         <div className="tv-loading"><span className="spin" /><p>正在加载直播源…</p></div>
       ) : null}
@@ -136,6 +145,7 @@ export function TvLive(): JSX.Element {
                 className={`tv-live-cat${active?.name === c.name ? ' active' : ''}`}
                 data-tv-focus
                 data-tv-default={c.name === active?.name ? '1' : undefined}
+                data-tv-right-target=".tv-channel-card"
                 onClick={() => setSelected(c.name)}
               >
                 <span>{c.name}</span>
@@ -144,9 +154,20 @@ export function TvLive(): JSX.Element {
             ))}
           </aside>
           <section className="tv-live-channels" aria-label={active?.name || '频道'}>
-            <div className="tv-section-head">
-              <span>{active?.name || '频道'}</span>
-              <small>{active?.channels.length || 0} 个频道</small>
+            <div className="tv-section-head tv-live-head">
+              <div className="tv-live-head-title">
+                <span>{active?.name || '频道'}</span>
+                <small>{active?.channels.length || 0} 个频道</small>
+              </div>
+              <button
+                type="button"
+                className="tv-btn small tv-live-refresh"
+                data-tv-focus
+                onClick={() => setRefreshTick((n) => n + 1)}
+              >
+                <Icon name="refresh" size={16} />
+                <span>重新拉取</span>
+              </button>
             </div>
             <div className="tv-channel-grid">
               {(active?.channels ?? []).map((ch, i) => (
@@ -155,12 +176,18 @@ export function TvLive(): JSX.Element {
                   type="button"
                   className="tv-channel-card"
                   data-tv-focus
-                  onClick={() =>
+                  data-channel-name={ch.name}
+                  onClick={() => {
+                    try {
+                      sessionStorage.setItem(LIVE_RETURN_CH_KEY, ch.name)
+                    } catch {
+                      /* ignore */
+                    }
                     navigate(
                       `/live/play?url=${encodeURIComponent(ch.url)}&name=${encodeURIComponent(ch.name)}&group=${encodeURIComponent(active?.name || '')}`,
                       { state: { channel: ch, channels: active?.channels ?? [], group: active?.name || '' } }
                     )
-                  }
+                  }}
                 >
                   <span className="tv-channel-logo">{ch.name.replace(/^CCTV[-\s]?/i, 'C').slice(0, 4)}</span>
                   <span className="tv-channel-info">

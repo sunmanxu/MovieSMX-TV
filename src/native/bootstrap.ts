@@ -1,4 +1,4 @@
-import { Capacitor } from '@capacitor/core'
+import { Capacitor, registerPlugin } from '@capacitor/core'
 import { StatusBar, Style } from '@capacitor/status-bar'
 import { App as CapApp } from '@capacitor/app'
 import { bootStores, getSettings } from './stores'
@@ -23,8 +23,38 @@ let booted = false
  * Node 解压 + 加载依赖要一两秒，这期间进播放页会取不到弹幕。这里先探一遍端口，
  * 只写日志、不阻塞渲染；真正请求时 danmaku.ts 自己还会重试。
  */
+let nodeRuntimeDisabled = false
+
+const NodejsRuntime = registerPlugin<{ start: (options?: Record<string, unknown>) => Promise<void> }>('Nodejs')
+
+/**
+ * 启动内置 Node 运行时（弹幕服务）。
+ * 32 位老电视兼容包带有 nodejs-disabled.marker：其 libnode 在 V8 GC 时会闪退，
+ * 这里直接跳过启动，播放和其它功能正常，弹幕自动退回自定义/局域网地址。
+ */
+async function startEmbeddedNodeRuntime(): Promise<void> {
+  if (!Capacitor.isNativePlatform()) return
+  try {
+    const marker = await fetch('nodejs-disabled.marker', { cache: 'no-store' })
+    if (marker.ok) {
+      nodeRuntimeDisabled = true
+      console.log('[danmu] 32 位兼容包已跳过内置 Node 服务')
+      return
+    }
+  } catch {
+    /* 没有标记文件就按正常设备启动 */
+  }
+  try {
+    await NodejsRuntime.start()
+    console.log('[danmu] 已启动内置 Node 服务')
+  } catch (err) {
+    console.warn('[danmu] 启动内置 Node 服务失败', err)
+  }
+}
+
 function warmDanmakuNode(): void {
   if (!Capacitor.isNativePlatform()) return
+  if (nodeRuntimeDisabled) return
   let n = 0
   const probe = async (): Promise<void> => {
     n++
@@ -91,6 +121,6 @@ export async function bootstrap(): Promise<void> {
   ;(window as unknown as { api: Window['api'] }).api = buildApi()
   if (Capacitor.isNativePlatform()) {
     await setupNative()
-    warmDanmakuNode()
+    void startEmbeddedNodeRuntime().then(() => warmDanmakuNode())
   }
 }

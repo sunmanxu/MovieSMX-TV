@@ -11,6 +11,7 @@
     "webContentsDebuggingEnabled": true,
     "useLegacyBridge": false
   },
-  "plugins": { "Nodejs": { "nodeDir": "nodejs", "startMode": "auto" } }
+  "plugins": { "Nodejs": { "nodeDir": "nodejs", "startMode": "manual" } }
 }
+
 

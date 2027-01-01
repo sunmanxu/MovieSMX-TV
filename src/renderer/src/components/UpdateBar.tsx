@@ -197,7 +197,7 @@ export function UpdateBar(): JSX.Element | null {
                 type="button"
                 className="upd-bar-btn"
                 disabled={busy}
-                onClick={() => void runAction(openInstallPermission)}
+                onClick={() => void runAction(async () => { await openInstallPermission() })}
               >
                 允许安装
               </button>

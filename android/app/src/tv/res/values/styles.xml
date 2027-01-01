@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="tv_launch_bg">#04060B</color>
+
+    <!-- TV 版专用冷启动主题：不再显示白底大图标，先用和网页品牌开场一致的深色底承接，
+         进入 WebView 后立刻切到 #tv-intro 的光影开场动画，避免白闪和只放大图标的简陋感。 -->
+    <style name="AppTheme.NoActionBarLaunch" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">@color/tv_launch_bg</item>
+        <item name="windowSplashScreenAnimatedIcon">@mipmap/ic_launcher</item>
+        <item name="postSplashScreenTheme">@style/AppTheme.NoActionBar</item>
+        <item name="android:windowBackground">@color/tv_launch_bg</item>
+        <item name="android:background">@color/tv_launch_bg</item>
+        <item name="android:statusBarColor">@color/tv_launch_bg</item>
+        <item name="android:navigationBarColor">@color/tv_launch_bg</item>
+    </style>
+
+    <!-- TV 运行时主题同样用深色窗口背景，任何 Activity 重建/过渡帧都不露白底 -->
+    <style name="AppTheme.NoActionBar" parent="Theme.AppCompat.DayNight.NoActionBar">
+        <item name="windowActionBar">false</item>
+        <item name="windowNoTitle">true</item>
+        <item name="android:background">@null</item>
+        <item name="android:windowBackground">@color/tv_launch_bg</item>
+        <item name="android:colorBackground">@color/tv_launch_bg</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+    </style>
+</resources>

@@ -3,11 +3,15 @@ package cn.sunmanxu.moviesmx.phone;
 import android.content.Intent;
 import android.content.res.Configuration;
 import android.graphics.Color;
+import android.graphics.drawable.ColorDrawable;
 import android.os.Build;
 import android.os.Bundle;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.WindowManager;
+import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
 
 import androidx.core.graphics.Insets;
@@ -55,6 +59,17 @@ public class MainActivity extends BridgeActivity {
     private boolean immersive = false;
     /** TV 独立包：始终隐藏系统栏，避免平板模拟时状态栏压住 TV 顶部导航 */
     private boolean tvEdition = false;
+    /** TV 端：这次离开是因为回桌面/退回桌面（不是应用内二级页），回来时要重播品牌开场 */
+    private boolean tvLeftTask = false;
+    private boolean tvFirstResumeDone = false;
+    /** TV 端：冷启动/回桌面时垫在 WebView 上面的深色遮罩，等开场首帧就绪再撤掉，杜绝白屏 */
+    private View tvCurtain = null;
+    private final Runnable tvCurtainFallback = new Runnable() {
+        @Override
+        public void run() {
+            hideTvCurtain();
+        }
+    };
     /** 点追剧通知进来时要跳的详情页 hash（等 WebView 就绪后再跳） */
     private String pendingFollow = null;
 
@@ -150,6 +165,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(TvVoicePlugin.class);
         registerPlugin(TvSearchQrPlugin.class);
         registerPlugin(TvSpiderPlugin.class);
+        registerPlugin(PythonSpiderPlugin.class);
         super.onCreate(savedInstanceState);
         tvEdition = "cn.sunmanxu.moviesmx.tv".equals(getPackageName());
         handleFollowIntent(getIntent());
@@ -167,6 +183,15 @@ public class MainActivity extends BridgeActivity {
         applyEdgeToEdge(web);
         applyInsetsBridge(web);
         applyBarsForOrientation();
+        if (tvEdition && web != null) {
+            // 开场首帧就绪后由网页调 MovieSMXHost.introShown() 撤掉遮罩；先垫上深色遮罩挡住首次白屏
+            try {
+                web.addJavascriptInterface(new TvHostBridge(), "MovieSMXHost");
+            } catch (Throwable t) {
+                android.util.Log.w("MovieSMX", "add TvHostBridge failed", t);
+            }
+            showTvCurtain(1800);
+        }
         // 刚进后台/旋转时窗口还没 attach，hide() 会被系统忽略，隔几拍再压一次
         final View rootDecor = getWindow().getDecorView();
         rootDecor.postDelayed(this::applyBarsForOrientation, 300);
@@ -214,9 +239,18 @@ public class MainActivity extends BridgeActivity {
                 getWindow().setNavigationBarContrastEnforced(false);
                 getWindow().setStatusBarContrastEnforced(false);
             }
-            getWindow().getDecorView().setBackgroundColor(Color.TRANSPARENT);
-            // WebView 自己默认白底，透明掉才能看到网页自己的背景
-            if (web != null) web.setBackgroundColor(0x00000000);
+            if (tvEdition) {
+                // TV：窗口/WebView 全部用开场同款深色打底，页面还没画出来时也不会透出白底
+                try {
+                    getWindow().setBackgroundDrawable(new ColorDrawable(0xFF04060B));
+                } catch (Throwable ignore) {}
+                getWindow().getDecorView().setBackgroundColor(0xFF04060B);
+                if (web != null) web.setBackgroundColor(0xFF04060B);
+            } else {
+                getWindow().getDecorView().setBackgroundColor(Color.TRANSPARENT);
+                // WebView 自己默认白底，透明掉才能看到网页自己的背景
+                if (web != null) web.setBackgroundColor(0x00000000);
+            }
         } catch (Throwable t) {
             android.util.Log.w("MovieSMX", "applyEdgeToEdge failed", t);
         }
@@ -399,13 +433,84 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onUserLeaveHint() {
         super.onUserLeaveHint();
+        boolean enteredPip = false;
         try {
-            if (Build.VERSION.SDK_INT >= 26 && MediaPlugin.shouldAutoPip() && !isInPictureInPictureMode()) {
+            if (Build.VERSION.SDK_INT >= 26 && !tvEdition && MediaPlugin.shouldAutoPip() && !isInPictureInPictureMode()) {
                 android.app.PictureInPictureParams.Builder b = new android.app.PictureInPictureParams.Builder()
                         .setAspectRatio(new android.util.Rational(16, 9));
                 if (Build.VERSION.SDK_INT >= 31) b.setAutoEnterEnabled(true);
-                enterPictureInPictureMode(b.build());
+                enteredPip = enterPictureInPictureMode(b.build());
             }
+        } catch (Throwable ignore) {}
+        // 真正离开任务（按主页/切走）才记「回来重播开场」；画中画回来不重播，避免打断播放
+        if (tvEdition && !enteredPip) tvLeftTask = true;
+    }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        if (!tvEdition) return;
+        if (!tvFirstResumeDone) {
+            tvFirstResumeDone = true;
+            return;
+        }
+        if (!tvLeftTask) return;
+        tvLeftTask = false;
+        final WebView web;
+        try {
+            web = getBridge() == null ? null : getBridge().getWebView();
+        } catch (Throwable t) {
+            return;
+        }
+        if (web == null) return;
+        // 先盖深色遮罩，再让网页重播品牌开场；开场首帧好了会回调 introShown 撤遮罩
+        showTvCurtain(1500);
+        try {
+            String js = "(function(){try{"
+                    + "if(typeof window.__restartTvIntro==='function'){window.__restartTvIntro();return '1';}"
+                    + "return '0';}catch(e){return '0';}})()";
+            web.evaluateJavascript(js, value -> {
+                if (value == null || !value.contains("1")) hideTvCurtain();
+            });
+        } catch (Throwable t) {
+            hideTvCurtain();
+        }
+    }
+
+    private final class TvHostBridge {
+        @JavascriptInterface
+        public void introShown() {
+            runOnUiThread(() -> hideTvCurtain());
+        }
+    }
+
+    private void showTvCurtain(long fallbackMs) {
+        try {
+            ViewGroup content = findViewById(android.R.id.content);
+            if (content == null) return;
+            if (tvCurtain == null) {
+                tvCurtain = new View(this);
+                tvCurtain.setBackgroundColor(0xFF04060B);
+                tvCurtain.setClickable(false);
+                tvCurtain.setFocusable(false);
+            }
+            if (tvCurtain.getParent() == null) {
+                content.addView(tvCurtain, new ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            }
+            tvCurtain.setVisibility(View.VISIBLE);
+            View decor = getWindow().getDecorView();
+            decor.removeCallbacks(tvCurtainFallback);
+            decor.postDelayed(tvCurtainFallback, fallbackMs);
+        } catch (Throwable t) {
+            android.util.Log.w("MovieSMX", "showTvCurtain failed", t);
+        }
+    }
+
+    private void hideTvCurtain() {
+        try {
+            getWindow().getDecorView().removeCallbacks(tvCurtainFallback);
+            if (tvCurtain != null) tvCurtain.setVisibility(View.GONE);
         } catch (Throwable ignore) {}
     }
 
@@ -484,6 +589,90 @@ public class MainActivity extends BridgeActivity {
         if (hasFocus) applyBarsForOrientation();
     }
 
+    /**
+     * TV 版遥控方向键 / 确定键 / 菜单键统一在 Activity 层拦截并转发为合成键盘事件。
+     *
+     * 原因：电视 WebView（实测 Android TV / WebView 83）把 DPAD_UP/DOWN/LEFT/RIGHT/CENTER
+     * 当原生焦点遍历消费——当网页里没有可聚焦节点（例如播放页闲置后主动 blur、或退出回首页时
+     * activeElement 落在 body），WebView 会直接吞掉这些键，根本不派发 keydown。结果就是播放后
+     * 方向键、确定键全失效，只剩系统走的返回键和常驻 MediaSession 的播放暂停键。这里在
+     * dispatchKeyEvent 提前接住这些键，派发到当前焦点元素（合成事件会照常冒泡到 window，
+     * 复用网页侧 Player / tvFocus 的焦点系统），并 return true 避免 WebView 再处理一遍。
+     */
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        if (tvEdition && event != null) {
+            int kc = event.getKeyCode();
+            String[] mapped = mapTvForwardKey(kc);
+            // 本机电视遥控器只有上下左右/OK/主页/返回：其余按键一律吞掉，不让 WebView 的默认行为（空格点按钮、Esc 等）产生响应
+            if (mapped == null) {
+                if (isTvSystemPassthroughKey(kc)) return super.dispatchKeyEvent(event);
+                return true;
+            }
+            int action = event.getAction();
+            if (mapped != null && (action == KeyEvent.ACTION_DOWN || action == KeyEvent.ACTION_UP)) {
+                WebView web = null;
+                try {
+                    web = getBridge() == null ? null : getBridge().getWebView();
+                } catch (Throwable ignore) {}
+                if (web != null) {
+                    boolean down = action == KeyEvent.ACTION_DOWN;
+                    boolean repeat = down && event.getRepeatCount() > 0;
+                    String type = down ? "keydown" : "keyup";
+                    String js = "(function(){try{"
+                            + "var t=document.activeElement||document.body||window;"
+                            + "var ev=new KeyboardEvent('" + type + "',{key:'" + mapped[0] + "',code:'" + mapped[1]
+                            + "',bubbles:true,cancelable:true,repeat:" + repeat + "});"
+                            + "try{Object.defineProperty(ev,'keyCode',{get:function(){return " + mapped[2] + ";}});"
+                            + "Object.defineProperty(ev,'which',{get:function(){return " + mapped[2] + ";}});}catch(err){}"
+                            + "t.dispatchEvent(ev);"
+                            + "}catch(err){}return '1';})()";
+                    web.evaluateJavascript(js, null);
+                    return true;
+                }
+            }
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
+    /** 系统级按键（返回/主页/音量/电源/休眠）保留给系统处理；其余未映射按键在 TV 版全部吞掉 */
+    private static boolean isTvSystemPassthroughKey(int keyCode) {
+        switch (keyCode) {
+            case KeyEvent.KEYCODE_BACK:
+            case KeyEvent.KEYCODE_HOME:
+            case KeyEvent.KEYCODE_VOLUME_UP:
+            case KeyEvent.KEYCODE_VOLUME_DOWN:
+            case KeyEvent.KEYCODE_VOLUME_MUTE:
+            case KeyEvent.KEYCODE_POWER:
+            case KeyEvent.KEYCODE_SLEEP:
+            case KeyEvent.KEYCODE_WAKEUP:
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    /** 遥控/手柄按键 → 合成 KeyboardEvent 的 key、code、keyCode；媒体键不在此表（系统走 MediaSession） */
+    private static String[] mapTvForwardKey(int keyCode) {
+        switch (keyCode) {
+            case KeyEvent.KEYCODE_DPAD_LEFT:
+                return new String[]{"ArrowLeft", "ArrowLeft", "37"};
+            case KeyEvent.KEYCODE_DPAD_UP:
+                return new String[]{"ArrowUp", "ArrowUp", "38"};
+            case KeyEvent.KEYCODE_DPAD_RIGHT:
+                return new String[]{"ArrowRight", "ArrowRight", "39"};
+            case KeyEvent.KEYCODE_DPAD_DOWN:
+                return new String[]{"ArrowDown", "ArrowDown", "40"};
+            case KeyEvent.KEYCODE_DPAD_CENTER:
+            case KeyEvent.KEYCODE_ENTER:
+            case KeyEvent.KEYCODE_NUMPAD_ENTER:
+            case KeyEvent.KEYCODE_BUTTON_A:
+                return new String[]{"Enter", "Enter", "13"};
+            default:
+                return null;
+        }
+    }
+
     @Override
     public void onBackPressed() {
         handleBack();
@@ -501,13 +690,32 @@ public class MainActivity extends BridgeActivity {
             web = getBridge() == null ? null : getBridge().getWebView();
         } catch (Throwable ignore) {}
         if (web == null) {
-            finish();
+            if (tvEdition) leaveTvToHome();
+            else finish();
             return;
         }
         web.evaluateJavascript("(window.__mxBack && window.__mxBack()) || '0'", value -> {
             android.util.Log.i("MovieSMX", "handleBack js=" + value);
-            if (value == null || !value.contains("1")) runOnUiThread(this::finish);
+            if (value == null || !value.contains("1")) runOnUiThread(() -> {
+                if (tvEdition) {
+                    // TV 上 WebView 83 在 Activity finish 销毁时偶发主线程原生崩溃；
+                    // 退到桌面用 moveTaskToBack 保活，下次点开直接重播开场，也顺带消掉重新冷启动的白闪
+                    leaveTvToHome();
+                } else {
+                    finish();
+                }
+            });
         });
     }
+
+    private void leaveTvToHome() {
+        tvLeftTask = true;
+        try {
+            moveTaskToBack(true);
+        } catch (Throwable t) {
+            finish();
+        }
+    }
 }
+
 

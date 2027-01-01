@@ -18,6 +18,7 @@ import type {
   DoubanCardRef,
   DoubanCardStatusResult,
   DoubanInterestPage,
+  DoubanHotItem,
   DoubanStatus,
   FavoriteItem,
   FilmMeta,
@@ -51,6 +52,8 @@ declare global {
       doubanLogin: () => Promise<{ ok: boolean; cookie?: string; error?: string }>
       /** 豆瓣「看过 / 想看 / 在看」：status=done 看过，wish/mark 想看，doing 在看；force 跳过缓存 */
       doubanInterests: (status: DoubanStatus | 'wish', force?: boolean) => Promise<DoubanInterestPage>
+      /** 搜索页热门推荐：豆瓣实时热门电影/剧集（带缓存） */
+      doubanHot: (force?: boolean) => Promise<DoubanHotItem[]>
       /** 卡片长按菜单：读取当前豆瓣标记状态 */
       doubanCardStatus: (ref: DoubanCardRef) => Promise<DoubanCardStatusResult>
       /** 卡片长按菜单：写回豆瓣标记（none 为取消标记） */
@@ -121,7 +124,7 @@ declare global {
       resolve: (
         url: string,
         referer?: string
-      ) => Promise<{ ok: boolean; url?: string; direct?: boolean; error?: string; parseName?: string }>
+      ) => Promise<{ ok: boolean; url?: string; direct?: boolean; headers?: Record<string, string>; error?: string; parseName?: string }>
       meta: {
         detail: (name: string, year: string) => Promise<FilmMeta | null>
         comments: (name: string, year: string) => Promise<DoubanComment[]>
@@ -169,7 +172,7 @@ declare global {
       }
       live: (refresh?: boolean) => Promise<LiveGroup[]>
       update: {
-        check: () => Promise<UpdateInfo>
+        check: (version?: string) => Promise<UpdateInfo>
         download: (info: UpdateInfo) => Promise<{ ok: boolean; path?: string; error?: string }>
         install: (file: string) => Promise<{ ok: boolean; error?: string }>
         onProgress: (fn: (p: UpdateProgress) => void) => () => void

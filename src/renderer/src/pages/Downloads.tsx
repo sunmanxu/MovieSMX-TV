@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import type { DownloadTask } from '@shared/types'
 import { Icon } from '@/components/Icon'
 import { toast } from '@/store'
 import { fmtBytes, fmtTime } from '@/lib/format'
 import { clearDownloadProgress, getDownloadProgress } from '@/lib/downloadProgress'
+import { saveLocalPlayback } from '@/lib/localPlayback'
 import { updateSettings, useStore } from '@/store'
-import { setDirectPayload } from './DirectPlayer'
 
 const STATUS_LABEL: Record<string, string> = {
   queued: '排队中',
@@ -63,15 +64,27 @@ function etaText(t: DownloadTask): string {
   return ''
 }
 
+function readSeriesKeyFromHash(): string | null {
+  try {
+    const hash = window.location.hash || ''
+    const qi = hash.indexOf('?')
+    if (qi < 0) return null
+    return new URLSearchParams(hash.slice(qi + 1)).get('series')
+  } catch {
+    return null
+  }
+}
+
 export function Downloads(): JSX.Element {
+  const navigate = useNavigate()
   const [list, setList] = useState<DownloadTask[]>([])
   const [ready, setReady] = useState(false)
   const [tab, setTab] = useState<'all' | 'active' | 'done'>('all')
   const settings = useStore((s) => s.settings)
   const wifiOnly = settings.downloadWifiOnly === true
   const autoClean = settings.autoCleanWatched === true
-  /** 当前打开的剧集分组 key；为空时显示第一层的剧集列表 */
-  const [seriesKeySel, setSeriesKeySel] = useState<string | null>(null)
+  /** 当前打开的剧集分组 key；为空时显示第一层的剧集列表（同步到 URL 查询串，从直连播放返回时恢复） */
+  const [seriesKeySel, setSeriesKeySel] = useState<string | null>(readSeriesKeyFromHash)
 
   const reload = useCallback(async () => {
     try {
@@ -113,16 +126,91 @@ export function Downloads(): JSX.Element {
 
   const activeGroup = seriesKeySel ? allGroups.find((g) => g.key === seriesKeySel) || null : null
 
+  const openSeries = useCallback(
+    (key: string): void => {
+      setSeriesKeySel(key)
+      // 用 replace 同步到当前历史条目：从直连播放页返回时会带着 ?series 回到原剧集详情
+      navigate(`/downloads?series=${encodeURIComponent(key)}`, { replace: true })
+    },
+    [navigate]
+  )
+
   // 分组里的剧集被删空后自动退回第一层
   useEffect(() => {
-    if (ready && seriesKeySel && !activeGroup) setSeriesKeySel(null)
-  }, [activeGroup, ready, seriesKeySel])
+    if (ready && seriesKeySel && !activeGroup) {
+      setSeriesKeySel(null)
+      navigate('/downloads', { replace: true })
+    }
+  }, [activeGroup, ready, seriesKeySel, navigate])
+
+  const closeSeries = useCallback((): void => {
+    const key = seriesKeySel
+    setSeriesKeySel(null)
+    navigate('/downloads', { replace: true })
+    if (!key || !document.documentElement.classList.contains('tv-mode')) return
+    window.setTimeout(() => {
+      const cards = Array.from(document.querySelectorAll<HTMLElement>('.downloads-page .dl-series-card'))
+      const target =
+        cards.find((el) => el.dataset.seriesKey === key) ??
+        document.querySelector<HTMLElement>('.downloads-page [data-tv-focus]')
+      target?.focus({ preventScroll: true })
+    }, 80)
+  }, [seriesKeySel, navigate])
+
+  // TV 端在剧集下载详情按返回键先退回下载列表，不要直接离开下载页
+  useEffect(() => {
+    if (!seriesKeySel || !document.documentElement.classList.contains('tv-mode')) return
+    const onBack = (e: Event): void => {
+      e.preventDefault()
+      closeSeries()
+    }
+    window.addEventListener('mx:back', onBack)
+    return () => window.removeEventListener('mx:back', onBack)
+  }, [seriesKeySel, closeSeries])
+
+  // TV 端从顶栏进下载页时，列表就绪后把焦点送进任务卡片，避免焦点停留在顶栏
+  useEffect(() => {
+    if (!ready || seriesKeySel || !document.documentElement.classList.contains('tv-mode')) return
+    const active = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    if (active && active !== document.body && !active.closest('.tv-header')) return
+    const timer = window.setTimeout(() => {
+      const now = document.activeElement instanceof HTMLElement ? document.activeElement : null
+      if (now && now !== document.body && !now.closest('.tv-header')) return
+      const target =
+        document.querySelector<HTMLElement>('.downloads-page .dl-series-card[data-tv-focus]') ??
+        document.querySelector<HTMLElement>('.downloads-page [data-tv-focus]:not([disabled])')
+      target?.focus({ preventScroll: true })
+    }, 100)
+    return () => window.clearTimeout(timer)
+  }, [ready, seriesKeySel])
+
+  // TV 端进入剧集下载详情（或从直连播放返回）后把焦点放到任务操作按钮
+  useEffect(() => {
+    if (!ready || !seriesKeySel || !activeGroup || !document.documentElement.classList.contains('tv-mode')) return
+    const timer = window.setTimeout(() => {
+      const target =
+        document.querySelector<HTMLElement>('.dl-ep-list [data-tv-focus]') ??
+        document.querySelector<HTMLElement>('.dl-back-btn')
+      target?.focus({ preventScroll: true })
+    }, 100)
+    return () => window.clearTimeout(timer)
+  }, [ready, seriesKeySel, activeGroup?.key])
 
   const act = async (fn: () => Promise<unknown>, okMsg?: string): Promise<void> => {
     try {
       await fn()
       if (okMsg) toast(okMsg)
       await reload()
+      if (document.documentElement.classList.contains('tv-mode')) {
+        window.setTimeout(() => {
+          const a = document.activeElement
+          if (a && a !== document.body) return
+          const target =
+            document.querySelector<HTMLElement>('.dl-ep-list [data-tv-focus]') ??
+            document.querySelector<HTMLElement>('.downloads-page [data-tv-focus]:not([disabled])')
+          target?.focus()
+        }, 80)
+      }
     } catch (e) {
       toast((e as Error)?.message || '操作失败')
     }
@@ -137,26 +225,22 @@ export function Downloads(): JSX.Element {
       toast('离线文件不存在，可能已被清理')
       return
     }
-    const playlist = readyList.map((x) => ({
-      url: x.url,
-      subtitle: x.task.epName,
-      local: true,
-      hls: Boolean(x.task.hls),
-      progressKey: x.task.id,
-      startAt: resumeAt(x.task.id)
-    }))
-    const cur = readyList[startIndex]
-    setDirectPayload({
-      url: cur.url,
-      title: group.name,
-      subtitle: cur.task.epName,
-      local: true,
-      hls: Boolean(cur.task.hls),
-      progressKey: cur.task.id,
-      startAt: playlist[startIndex].startAt,
-      playlist,
-      playlistIndex: startIndex
+    saveLocalPlayback({
+      key: group.key,
+      name: group.name,
+      pic: group.pic,
+      siteId: task.siteId,
+      vodId: task.vodId,
+      tasks: readyList.map((x) => ({
+        id: x.task.id,
+        epName: x.task.epName,
+        url: x.url,
+        hls: Boolean(x.task.hls),
+        startAt: resumeAt(x.task.id)
+      }))
     })
+    // 和在线观看共用同一套 TV 播放页 UI 与弹幕，不再走老的 DirectPlayer
+    navigate(`/local-play/${startIndex}`)
   }
 
   const remove = (t: DownloadTask): void => {
@@ -207,7 +291,7 @@ export function Downloads(): JSX.Element {
               className="dl-back-btn"
               data-tv-focus
               aria-label="返回我的下载"
-              onClick={() => setSeriesKeySel(null)}
+              onClick={closeSeries}
             >
               <Icon name="left" size={19} />
             </button>
@@ -403,13 +487,14 @@ export function Downloads(): JSX.Element {
                 key={g.key}
                 className="dlv-card dl-series-card"
                 data-tv-focus
+                data-series-key={g.key}
                 role="button"
                 tabIndex={0}
-                onClick={() => setSeriesKeySel(g.key)}
+                onClick={() => openSeries(g.key)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' || e.key === ' ') {
                     e.preventDefault()
-                    setSeriesKeySel(g.key)
+                    openSeries(g.key)
                   }
                 }}
               >

@@ -24,11 +24,10 @@ import { checkUpdate } from './update'
 import { openInBrowser } from './appUpdate'
 import { doubanWebLogin } from './shell'
 import { consumeLaunchIntent, networkStatus, setWidgetData } from './shell'
-import { doubanCardMark, doubanCardStatus, doubanInterests } from './douban'
+import { doubanCardMark, doubanCardStatus, doubanHot, doubanInterests } from './douban'
 import { metaActor, metaComments, metaCredits, metaDetail } from './meta'
 import { ipFeed } from './ipfeed'
 import { danmakuBase, danmakuBases, fetchDanmaku, fetchDanmakuFrom, forgetPick, probeDanmakuBase, searchDanmaku, setDanmakuBase, setDanmakuBases, setDanmakuOnlyDandan } from './danmaku'
-import { APP_VERSION } from './version'
 import * as cloud from './cloudSync'
 import * as backup from './backup'
 import * as privacy from './privacy'
@@ -70,6 +69,8 @@ function buildApi(): Window['api'] {
     doubanLogin: async () => doubanWebLogin(),
     // 豆瓣片单（看过 / 想看 / 在看）：rexxar 接口拉全量后按 status 分栏，走本地缓存
     doubanInterests: async (status: DoubanStatus | 'wish', force?: boolean) => doubanInterests(status, force),
+    // 搜索页热门推荐：豆瓣实时热门电影 + 实时热门剧集，带本地缓存
+    doubanHot: async (force?: boolean) => doubanHot(force),
     // 卡片长按豆瓣标记：读取当前标记 / 单向写回豆瓣（支持取消标记）
     doubanCardStatus: async (ref: DoubanCardRef) => doubanCardStatus(ref),
     doubanCardMark: async (ref: DoubanCardRef, status: DoubanStatus | 'none') => doubanCardMark(ref, status),
@@ -141,11 +142,11 @@ function buildApi(): Window['api'] {
     danmakuProbe: (v: string) => probeDanmakuBase(v),
     resolve: async (url: string, referer?: string) => {
       const r = await resolvePlayUrl(url, referer)
-      return { ok: r.ok, url: r.url, direct: r.direct, error: r.error }
+      return { ok: r.ok, url: r.url, direct: r.direct, headers: r.headers, error: r.error }
     },
 
     /* 安卓端新增（桌面版没有）：播放前实测线路是否真的能播 */
-    check: async (url: string, referer?: string) => checkMedia(url, referer),
+    check: async (url: string, referer?: string, headers?: Record<string, string>) => checkMedia(url, referer, headers, { speed: false }),
     pick: async (cands: Vod[], lineIndex: number, epIndex: number) =>
       pickPlayable(cands, lineIndex, epIndex),
     probeSource: async (vod: Vod, lineIndex: number, epIndex: number) =>
@@ -195,8 +196,8 @@ function buildApi(): Window['api'] {
     live: async (refresh?: boolean) => svc.live(Boolean(refresh)),
 
     update: {
-      // 查 GitHub 最新 Release / tag，跟本地版本比（应用内不下载安装，平板装 APK 交给系统）
-      check: async () => checkUpdate(APP_VERSION),
+      // 查 GitHub 最新 Release / tag，跟本地版本比（TV 版查 MovieSMX-TV；版本号优先取原生 versionName）
+      check: async (version?: string) => checkUpdate(version || (await appInfo()).version),
       download: async () => ({ ok: false, error: '平板端请到 GitHub Release 下载 APK' }),
       install: async () => ({ ok: false, error: '平板端请到 GitHub Release 下载 APK' }),
       onProgress: unsub

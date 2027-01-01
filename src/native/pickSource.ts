@@ -29,6 +29,8 @@ export interface SourceProbeResult {
   width?: number
   height?: number
   area?: number
+  /** 首分片持续吞吐（KB/s）：用来区分「能播但很慢」和「真的快」 */
+  kbps?: number
   /** 站点健康度：2 好 / 1 未知 / 0 差 */
   health?: number
   siteName?: string
@@ -57,7 +59,7 @@ async function probeOne(vod: Vod, lineIndex: number, epIndex: number): Promise<P
     const referer = p.siteApi ? origin(p.siteApi) : undefined
     const r = await resolvePlayUrl(ep.url, referer)
     if (!r.ok || !r.url) return null
-    const c = await checkMedia(r.url, referer)
+    const c = await checkMedia(r.url, referer, r.headers)
     if (!c.ok) return null
     return {
       siteId: vod.siteId,
@@ -99,7 +101,7 @@ export async function probeSource(
       if (!r.ok || !r.url) {
         return { ok: false, ms: Date.now() - t0, error: r.error || '解析播放地址失败', health: pHealth }
       }
-      const c = await checkMedia(r.url, referer)
+      const c = await checkMedia(r.url, referer, r.headers)
       const ms = c.ms ?? Date.now() - t0
       if (!c.ok) {
         return { ok: false, ms, error: c.error || '不能播放', blocked: c.blocked, health: pHealth }
@@ -110,6 +112,7 @@ export async function probeSource(
         width: c.width,
         height: c.height,
         area: c.area,
+        kbps: c.kbps,
         health: pHealth,
         siteName: p.detail?.siteName || vod.siteName || vod.siteId,
         lineName: line.name || `线路${lines.indexOf(line) + 1}`,

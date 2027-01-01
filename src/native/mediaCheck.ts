@@ -91,10 +91,43 @@ export interface CheckResult {
   blocked?: boolean
   /** 拉播放列表 + 首分片的网络耗时（毫秒） */
   ms?: number
+  /** 首分片持续吞吐（KB/s）：256KB 测速，测不动记 0，只探首包的路子会漏掉慢源 */
+  kbps?: number
   /** 播放列表里声明的最高分辨率（用于可播线路排序） */
   width?: number
   height?: number
   area?: number
+}
+
+/** 测速分片大小：256KB 足够看出源是「几十 KB/s」还是「几百 KB/s 以上」 */
+const SPEED_BYTES = 256 * 1024
+/** 测速总时限：7 秒读不完 256KB 基本就低于 40KB/s，这种源排到最后 */
+const SPEED_LIMIT_MS = 7000
+
+/** 拉 256KB 看持续吞吐（KB/s）；超时或失败返回 0（代表很慢），其它错误返回 undefined */
+async function measureThroughput(
+  url: string,
+  referer?: string,
+  extraHeaders?: Record<string, string>
+): Promise<number | undefined> {
+  const t0 = Date.now()
+  const job = httpBuffer(url, {
+    timeout: SPEED_LIMIT_MS,
+    referer,
+    retries: 0,
+    headers: { ...(extraHeaders ?? {}), Range: `bytes=0-${SPEED_BYTES - 1}` }
+  })
+    .then((buf) => ({ buf }))
+    .catch(() => null)
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const idle = new Promise<{ buf: ArrayBuffer | null }>((resolve) => {
+    timer = setTimeout(() => resolve({ buf: null }), SPEED_LIMIT_MS)
+  })
+  const r = await Promise.race([job, idle])
+  if (timer) clearTimeout(timer)
+  if (!r?.buf || r.buf.byteLength <= 0) return 0
+  const ms = Math.max(1, Date.now() - t0)
+  return Math.round(r.buf.byteLength / 1024 / (ms / 1000))
 }
 
 function coverResolution(text: string, url: string): { width: number; height: number; area: number } | undefined {
@@ -122,7 +155,13 @@ function coverResolution(text: string, url: string): { width: number; height: nu
   return { width, height, area: width * height }
 }
 
-export async function checkMedia(url: string, referer?: string): Promise<CheckResult> {
+export async function checkMedia(
+  url: string,
+  referer?: string,
+  extraHeaders?: Record<string, string>,
+  opts?: { speed?: boolean }
+): Promise<CheckResult> {
+  const measureSpeed = opts?.speed !== false
   if (!/^https?:\/\//i.test(url)) return { ok: true, ms: 0 }
   if (isBadCdn(url)) return { ok: false, error: '这个域名在本机被封了', blocked: true, ms: 0 }
   const t0 = Date.now()
@@ -134,12 +173,12 @@ export async function checkMedia(url: string, referer?: string): Promise<CheckRe
       const buf = await httpBuffer(base, {
         timeout: 9000,
         referer,
-        headers: { Range: 'bytes=0-2047' }
+        headers: { ...(extraHeaders ?? {}), Range: 'bytes=0-2047' }
       })
       if (!buf || buf.byteLength <= 0) return { ok: false, error: '直链没有返回数据', ms: Date.now() - t0 }
       return { ok: true, ms: Date.now() - t0, ...coverResolution('', base) }
     }
-    let txt = await httpText(base, { timeout: 7000, referer, retries: 0 })
+    let txt = await httpText(base, { timeout: 7000, referer, retries: 0, headers: extraHeaders })
     if (!/#EXTM3U/i.test(txt)) return { ok: false, error: '返回的不是播放列表', ms: Date.now() - t0 }
     let resolution = coverResolution(txt, base)
 
@@ -148,7 +187,7 @@ export async function checkMedia(url: string, referer?: string): Promise<CheckRe
       const sub = firstUri(txt)
       if (sub) {
         base = absUrl(base, sub)
-        txt = await httpText(base, { timeout: 7000, referer, retries: 0 })
+        txt = await httpText(base, { timeout: 7000, referer, retries: 0, headers: extraHeaders })
         const subRes = coverResolution(txt, base)
         if (subRes && (!resolution || subRes.area > resolution.area)) resolution = subRes
       }
@@ -157,12 +196,15 @@ export async function checkMedia(url: string, referer?: string): Promise<CheckRe
     // 真正的分片能不能下：这一层过了，播放器就基本不会卡在黑屏
     const seg = firstUri(txt)
     if (!seg) return { ok: true, ms: Date.now() - t0, ...resolution }
-    await httpBuffer(absUrl(base, seg), {
+    const segUrl = absUrl(base, seg)
+    await httpBuffer(segUrl, {
       timeout: 9000,
       referer,
-      headers: { Range: 'bytes=0-16383' }
+      headers: { ...(extraHeaders ?? {}), Range: 'bytes=0-16383' }
     })
-    return { ok: true, ms: Date.now() - t0, ...resolution }
+    // 只探首包分不出「能播」和「卡成幻灯片」：再拉 256KB 看持续吞吐
+    const kbps = measureSpeed ? await measureThroughput(segUrl, referer, extraHeaders) : undefined
+    return { ok: true, ms: Date.now() - t0, kbps, ...resolution }
   } catch (e) {
     const msg = String((e as Error)?.message ?? e)
     const blocked = looksBlocked(msg)

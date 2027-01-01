@@ -208,18 +208,30 @@ public class UpdatePlugin extends Plugin {
         call.resolve();
     }
 
-    /** 跳到本应用的「安装未知应用」开关页 */
+    /** 跳到本应用的「安装未知应用」开关页；部分电视系统没有标准设置页，按顺序兜底并告诉网页是否真的打开了 */
     @PluginMethod
     public void openInstallSettings(PluginCall call) {
-        try {
-            Intent i = new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES);
-            i.setData(Uri.parse("package:" + getContext().getPackageName()));
-            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            getContext().startActivity(i);
-        } catch (Throwable t) {
-            Log.w(TAG, "open install settings failed", t);
+        Context c = getContext();
+        Intent[] candidates = new Intent[] {
+                new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES)
+                        .setData(Uri.parse("package:" + c.getPackageName())),
+                new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                        .setData(Uri.parse("package:" + c.getPackageName())),
+                new Intent(android.provider.Settings.ACTION_SECURITY_SETTINGS)
+        };
+        boolean opened = false;
+        for (Intent i : candidates) {
+            try {
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                c.startActivity(i);
+                opened = true;
+                break;
+            } catch (Throwable ignore) {
+            }
         }
-        call.resolve();
+        JSObject r = new JSObject();
+        r.put("ok", opened);
+        call.resolve(r);
     }
 
     /** 查缓存里的安装包还在不在（App 重开后恢复「安装」条用） */

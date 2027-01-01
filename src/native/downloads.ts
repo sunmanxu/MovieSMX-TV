@@ -463,15 +463,12 @@ async function downloadHls(id: string, url: string, referer: string): Promise<vo
   let lastNotify = 0
   const dir = `downloads/${id}`
   let doneCount = 0
-  for (const job of jobs) {
-    if (cancelFlag) throw new Error('已取消')
-    const buf = await httpBuffer(job.url, { referer, timeout: 30000, retries: 1 })
-    await Filesystem.writeFile({
-      path: `${dir}/${job.name}`,
-      data: bufToBase64(buf),
-      directory: Directory.Data,
-      recursive: true
-    })
+  let cursor = 0
+
+  // 并发抓取分片：串行会一次一个分片地付 RTT 代价，慢源（100~200KB/s）下
+  // 大部分时间都花在等下一次往返上；并发能把带宽吃满，速度贴近源的上限。
+  const CONCURRENCY = 5
+  const finishOne = (buf: ArrayBuffer): void => {
     doneCount++
     doneBytes += buf.byteLength
     const now = Date.now()
@@ -497,6 +494,24 @@ async function downloadHls(id: string, url: string, referer: string): Promise<vo
       })
     }
   }
+  const worker = async (): Promise<void> => {
+    while (true) {
+      const i = cursor
+      if (i >= jobs.length) break
+      cursor = i + 1
+      const job = jobs[i]!
+      if (cancelFlag) throw new Error('已取消')
+      const buf = await httpBuffer(job.url, { referer, timeout: 30000, retries: 1 })
+      await Filesystem.writeFile({
+        path: `${dir}/${job.name}`,
+        data: bufToBase64(buf),
+        directory: Directory.Data,
+        recursive: true
+      })
+      finishOne(buf)
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(CONCURRENCY, jobs.length) }, () => worker()))
   await Filesystem.writeFile({
     path: `${dir}/index.m3u8`,
     data: out.join('\n'),

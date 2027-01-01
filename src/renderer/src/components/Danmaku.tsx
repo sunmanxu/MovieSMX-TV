@@ -93,8 +93,11 @@ export function Danmaku({
     }
 
     const tv = document.documentElement.classList.contains('tv-mode')
-    /** 老电视 30fps 足够顺眼，主线程和 GPU 压力直接减半 */
-    const frameMs = tv ? 30 : 14
+    /**
+     * 电视端不再人为压到 30fps：跳帧会让弹幕每帧步长忽大忽小，看起来一抽一抽的；
+     * 单层 canvas 跟着 rAF 逐帧走，位置按实际帧间隔推进，画面更顺。
+     */
+    const frameMs = tv ? 0 : 14
     /** 电视 WebView 的 CSS 视口只有 960×540、DPR=2，按 1 画再放大字会糊；封顶 2 即可 */
     const dpr = Math.min(window.devicePixelRatio || 1, 2)
     const laneH = Math.max(14, Math.round(fontSize * lineGap))
@@ -102,6 +105,8 @@ export function Danmaku({
     const fontFamily = getComputedStyle(layer).fontFamily || 'sans-serif'
     const font = `600 ${fontSize}px ${fontFamily}`
     const strokeWidth = Math.max(2, Math.round(fontSize * 0.12))
+    /** 顶部留出描边和安全边，避免第一行弹幕的字顶被 canvas 上边缘裁掉一截 */
+    const padTop = Math.ceil(strokeWidth / 2) + 1
     /** 0 表示自动：TV 端压到 80 条，其他端 160 条，避免极端刷屏拖垮整个播放页 */
     const screenCap =
       maxOnScreen > 0 ? Math.min(maxOnScreen, tv ? 90 : 180) : tv ? 80 : 160
@@ -143,7 +148,7 @@ export function Danmaku({
     }
     setupCanvas()
 
-    const laneCount = (): number => Math.max(1, Math.floor(cssH / laneH))
+    const laneCount = (): number => Math.max(1, Math.floor((cssH - padTop) / laneH))
 
     const measureWidth = (text: string): number => {
       const hit = measureCache.get(text)
@@ -222,8 +227,9 @@ export function Danmaku({
       ctx.lineWidth = strokeWidth
       ctx.strokeStyle = 'rgba(0, 0, 0, 0.82)'
       for (const l of liveRef.current) {
-        const x = Math.round(l.x)
-        const y = Math.round(l.lane * laneH)
+        // 对齐到物理像素（而非整 CSS 像素）：高 DPR 电视上慢速滚动不会被整像素舍入切成一顿一顿
+        const x = Math.round(l.x * dpr) / dpr
+        const y = Math.round(padTop + l.lane * laneH)
         ctx.strokeText(l.text, x, y)
         ctx.fillStyle = l.color
         ctx.fillText(l.text, x, y)
@@ -246,7 +252,7 @@ export function Danmaku({
 
     const tick = (ts: number): void => {
       if (!alive) return
-      if (ts - lastTs < frameMs) {
+      if (frameMs > 0 && ts - lastTs < frameMs) {
         raf = requestAnimationFrame(tick)
         return
       }

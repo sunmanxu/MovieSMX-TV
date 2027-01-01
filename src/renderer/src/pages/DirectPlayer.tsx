@@ -184,6 +184,73 @@ export function DirectPlayer(): JSX.Element {
     return () => window.removeEventListener('mx:back', onBack)
   }, [skipMenu])
 
+  // TV 返回键：直连播放是经哈希直接切过来的，history.state 里没有路由 idx，直接回上一页避免被当成首次进入而跳回首页
+  useEffect(() => {
+    if (!document.documentElement.classList.contains('tv-mode')) return
+    const onBack = (e: Event): void => {
+      if (subPanel) {
+        e.preventDefault()
+        setSubPanel(false)
+        return
+      }
+      if (skipMenu) {
+        e.preventDefault()
+        setSkipMenu(false)
+        return
+      }
+      e.preventDefault()
+      navigate(-1)
+    }
+    window.addEventListener('mx:back', onBack)
+    return () => window.removeEventListener('mx:back', onBack)
+  }, [navigate, skipMenu, subPanel])
+
+  // TV 遥控器：OK 播放/暂停，左右快退/快进 10 秒，媒体键同步；返回交给 mx:back 回下载/上一页
+  useEffect(() => {
+    if (!document.documentElement.classList.contains('tv-mode')) return
+    const onKey = (e: KeyboardEvent): void => {
+      if (error || subPanel || skipMenu || loading) return
+      const a = artRef.current
+      const v = a?.video
+      if (!v) return
+      const code = e.keyCode || e.which || 0
+      const key = e.key
+      const isEnter = key === 'Enter' || key === ' ' || key === 'Spacebar' || code === 13 || code === 23
+      const isPlayPause = key === 'MediaPlayPause' || code === 85 || code === 179 || code === 126
+      const isFwd = key === 'MediaFastForward' || code === 90 || code === 228 || key === 'ArrowRight' || code === 39
+      const isRew = key === 'MediaRewind' || code === 89 || code === 227 || key === 'ArrowLeft' || code === 37
+      if (isPlayPause || isEnter) {
+        e.preventDefault()
+        e.stopImmediatePropagation()
+        if (e.repeat) return
+        if (v.paused) void v.play().catch(() => undefined)
+        else v.pause()
+        showSkipNote(v.paused ? '已暂停' : '继续播放')
+        return
+      }
+      if (isFwd || isRew) {
+        e.preventDefault()
+        e.stopImmediatePropagation()
+        if (!Number.isFinite(v.duration) || v.duration <= 0) return
+        const dir = isFwd ? 1 : -1
+        const next = Math.max(0.2, Math.min(v.duration - 0.4, v.currentTime + dir * 10))
+        v.currentTime = next
+        showSkipNote(`${dir > 0 ? '快进' : '快退'} 10 秒 · ${Math.floor(next / 60)}:${String(Math.floor(next % 60)).padStart(2, '0')}`)
+      }
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [error, subPanel, skipMenu, loading])
+
+  // 播放失败时电视端自动把焦点放到「重试」，遥控器不用摸黑找按钮
+  useEffect(() => {
+    if (!error || !document.documentElement.classList.contains('tv-mode')) return
+    const t = window.setTimeout(() => {
+      document.querySelector<HTMLElement>('.direct-err-actions .btn-primary')?.focus({ preventScroll: true })
+    }, 60)
+    return () => window.clearTimeout(t)
+  }, [error])
+
   useEffect(() => {
     if (!payload?.url && !payload?.playlist?.length) navigate('/', { replace: true })
   }, [navigate, payload])
@@ -726,12 +793,13 @@ export function DirectPlayer(): JSX.Element {
           <div className="direct-err-title">{error}</div>
           {subtitle ? <div className="direct-err-sub">{subtitle}</div> : null}
           <div className="direct-err-actions">
-            <button type="button" className="btn" onClick={() => navigate(-1)}>
+            <button type="button" className="btn" data-tv-focus onClick={() => goBackSmart(navigate)}>
               返回
             </button>
             <button
               type="button"
               className="btn btn-primary"
+              data-tv-focus
               onClick={() => {
                 setError('')
                 setLoading(true)
@@ -804,7 +872,7 @@ export function DirectPlayer(): JSX.Element {
 /** 供页面里用：优先 history back，没历史就回首页 */
 export function goBackSmart(navigate: ReturnType<typeof useNavigate>): void {
   const idx = Number((window.history.state as { idx?: number } | null)?.idx ?? 0)
-  if (idx > 0) navigate(-1)
+  if (idx > 0 || window.history.length > 1) navigate(-1)
   else navigate('/', { replace: true })
 }
 

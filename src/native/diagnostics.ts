@@ -9,6 +9,8 @@ import { listReleases } from './update'
 import { probeHtmlSite } from './htmlRules'
 import { probeSpiderSite, spiderRuntimeStatus } from './spider'
 import { localRuntimeBase } from './localPorts'
+import { runtimeClasses } from './runtime'
+import { pythonSpiderStatus } from './pythonRuntime'
 
 interface CrashEntry {
   at: number
@@ -80,7 +82,7 @@ export async function siteHealth(): Promise<SiteHealth[]> {
     for (const s of sub.sites) siteNames.set(s.id, sub.name)
   }
   const sites = activeSites().filter(
-    (s) => !s.kind || s.kind === 'cms' || s.kind === 'html' || s.kind === 'jar'
+    (s) => !s.kind || s.kind === 'cms' || s.kind === 'html' || s.kind === 'jar' || s.kind === 'python'
   )
   const out: SiteHealth[] = new Array(sites.length)
   let idx = 0
@@ -118,6 +120,50 @@ export async function siteHealth(): Promise<SiteHealth[]> {
           error: r.error,
           kind: 'jar',
           runtime: r.runtime
+        }
+        continue
+      }
+      if (s.kind === 'python') {
+        const t0 = Date.now()
+        const st = await pythonSpiderStatus()
+        if (!st.ok) {
+          out[i] = {
+            id: s.id,
+            name: s.name,
+            siteName,
+            api,
+            ok: false,
+            ms: Date.now() - t0,
+            error: st.error || 'Python 运行时未就绪',
+            kind: 'python',
+            runtime: 'Python（Chaquopy 内嵌）'
+          }
+          continue
+        }
+        try {
+          await runtimeClasses(s)
+          out[i] = {
+            id: s.id,
+            name: s.name,
+            siteName,
+            api,
+            ok: true,
+            ms: Date.now() - t0,
+            kind: 'python',
+            runtime: `Python ${st.python || ''}（Chaquopy 内嵌）`.trim()
+          }
+        } catch (e) {
+          out[i] = {
+            id: s.id,
+            name: s.name,
+            siteName,
+            api,
+            ok: false,
+            ms: Date.now() - t0,
+            error: (e as Error)?.message || 'Python 片源初始化失败',
+            kind: 'python',
+            runtime: `Python ${st.python || ''}（Chaquopy 内嵌）`.trim()
+          }
         }
         continue
       }
@@ -166,9 +212,10 @@ export async function runtimeProbe(): Promise<RuntimeProbe> {
   } catch {
     jsOk = false
   }
+  const py = await pythonSpiderStatus()
   return {
     java: { ok: spider.ok, backend: spider.backend, error: spider.error },
-    python: { ok: false, error: 'TV 端未内置 Python 运行时，.py 规则源导入时自动跳过' },
+    python: py.ok ? { ok: true } : { ok: false, error: py.error || 'Python 运行时未就绪' },
     js: jsOk ? { ok: true } : { ok: false, error: '内置 Node 脚本运行时未响应' }
   }
 }

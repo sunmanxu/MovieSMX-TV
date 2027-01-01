@@ -11,8 +11,257 @@
       content="default-src 'self'; img-src 'self' data: blob: https: http:; media-src 'self' blob: https: http:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; connect-src 'self' https: http: ws:;"
     />
     <title>MovieSMX</title>
+    <style>
+      /* 首帧兜底：CSS/JS 还没加载、TV 包名还没识别出来之前，先用和品牌开场一致的深色打底，避免白屏闪烁 */
+      html, body { margin: 0; background: #04060b; color-scheme: dark; }
+      #root { min-height: 100%; }
+    </style>
+    <style>
+      /* ================= TV 端冷启动品牌开场（默认隐藏，仅 html.tv-intro-on 显示） ================= */
+      #tv-intro { display: none; }
+      html.tv-intro-on #tv-intro {
+        display: flex;
+        position: fixed;
+        top: 0;
+        right: 0;
+        bottom: 0;
+        left: 0;
+        width: 100%;
+        height: 100%;
+        z-index: 99999;
+        align-items: center;
+        justify-content: center;
+        overflow: hidden;
+        background: #04060b;
+        color: #fff;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+        background: #04060b;
+        pointer-events: auto;
+      }
+      html.tv-intro-on #tv-intro *,
+      html.tv-intro-on #tv-intro *::before,
+      html.tv-intro-on #tv-intro *::after { box-sizing: border-box; }
+      html.tv-intro-on #tv-intro i { display: block; font-style: normal; }
+
+      #tv-intro .tvi-ambient {
+        position: absolute;
+        top: 0;
+        right: 0;
+        bottom: 0;
+        left: 0;
+        background:
+          radial-gradient(46% 58% at 26% 30%, rgba(52, 118, 255, 0.28), rgba(52, 118, 255, 0) 70%),
+          radial-gradient(34% 40% at 80% 76%, rgba(255, 168, 82, 0.18), rgba(255, 168, 82, 0) 72%),
+          radial-gradient(50% 62% at 50% 46%, rgba(44, 98, 210, 0.16), rgba(44, 98, 210, 0) 66%),
+          linear-gradient(180deg, #03050a 0%, #070c17 52%, #03050a 100%);
+      }
+      #tv-intro .tvi-vignette {
+        position: absolute;
+        top: 0;
+        right: 0;
+        bottom: 0;
+        left: 0;
+        background:
+          radial-gradient(86% 86% at 50% 48%, rgba(0,0,0,0) 42%, rgba(0,0,0,0.64) 100%),
+          linear-gradient(180deg, rgba(0,0,0,0.42) 0%, rgba(0,0,0,0) 18%, rgba(0,0,0,0) 82%, rgba(0,0,0,0.50) 100%);
+      }
+      #tv-intro .tvi-stage {
+        position: relative;
+        z-index: 2;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        transform-origin: 50% 45%;
+        will-change: opacity, transform;
+      }
+      #tv-intro .tvi-mark {
+        position: relative;
+        width: clamp(86px, 15vmin, 118px);
+        height: clamp(86px, 15vmin, 118px);
+        display: grid;
+        place-items: center;
+      }
+      #tv-intro .tvi-glow {
+        position: absolute;
+        width: 38vmin; height: 38vmin;
+        border-radius: 50%;
+        background: radial-gradient(circle, rgba(78, 143, 255, 0.30) 0%, rgba(78, 143, 255, 0.10) 34%, rgba(78, 143, 255, 0) 68%);
+        opacity: 0.85;
+      }
+      #tv-intro .tvi-ring {
+        position: absolute; top: 50%; left: 50%;
+        width: clamp(122px, 22vmin, 172px);
+        height: clamp(122px, 22vmin, 172px);
+        margin: 0;
+        border-radius: 50%;
+        border: 1px solid rgba(160, 200, 255, 0.16);
+        transform: translate(-50%, -50%);
+      }
+      #tv-intro .tvi-ring.r1::after {
+        content: "";
+        position: absolute; top: -3px; left: 50%;
+        width: 5px; height: 5px; margin-left: -2.5px;
+        border-radius: 50%;
+        background: #9ccbff;
+        box-shadow: 0 0 10px rgba(120, 180, 255, 0.95);
+      }
+      #tv-intro .tvi-ring.r2 {
+        width: clamp(172px, 31vmin, 240px);
+        height: clamp(172px, 31vmin, 240px);
+        border-color: rgba(255, 205, 140, 0.09);
+      }
+      #tv-intro .tvi-logo {
+        position: relative;
+        width: clamp(62px, 10.5vmin, 84px);
+        height: clamp(62px, 10.5vmin, 84px);
+        border-radius: 22%;
+        overflow: hidden;
+        opacity: 0;
+        transform: scale(0.84) translateY(8px);
+        animation: tviLogoIn 700ms cubic-bezier(0.16, 1, 0.3, 1) 170ms both;
+      }
+      #tv-intro .tvi-logo img {
+        display: block; width: 100%; height: 100%;
+        border-radius: 22%;
+        box-shadow: 0 0 0 1px rgba(255,255,255,0.10), 0 14px 34px rgba(0,0,0,0.55), 0 0 30px rgba(74, 140, 255, 0.26);
+      }
+      #tv-intro .tvi-lockup {
+        display: flex; align-items: center;
+        margin-top: 16px;
+        opacity: 0;
+        transform: translateY(10px);
+        animation: tviLockup 700ms cubic-bezier(0.16, 1, 0.3, 1) 350ms both;
+      }
+      #tv-intro .tvi-name {
+        font-size: clamp(27px, 4.6vmin, 38px);
+        font-weight: 300;
+        letter-spacing: 0.035em;
+        line-height: 1;
+        color: #f6f9ff;
+      }
+      #tv-intro .tvi-name b {
+        font-weight: 700;
+        letter-spacing: 0.055em;
+        color: #f7faff;
+      }
+      #tv-intro .tvi-tv {
+        margin-left: 9px;
+        font-size: clamp(10px, 1.5vmin, 12px);
+        font-weight: 800;
+        letter-spacing: 0.10em;
+        line-height: 1;
+        color: #061226;
+        padding: 4px 6px 3px;
+        border-radius: 5px;
+        background: linear-gradient(135deg, #4d8dff, #7cbaff);
+        box-shadow: 0 0 16px rgba(88, 154, 255, 0.40);
+      }
+      #tv-intro .tvi-sub {
+        margin-top: 11px;
+        font-size: clamp(9px, 1.35vmin, 11px);
+        letter-spacing: 0.34em;
+        text-indent: 0.34em;
+        color: rgba(203, 219, 241, 0.56);
+        opacity: 0;
+        transform: translateY(6px);
+        animation: tviSubIn 600ms ease-out 520ms both;
+      }
+      #tv-intro .tvi-progress {
+        width: clamp(150px, 22vw, 210px);
+        height: 2px;
+        margin-top: 24px;
+        border-radius: 2px;
+        background: rgba(255, 255, 255, 0.10);
+        overflow: hidden;
+        opacity: 0;
+        animation: tviFadeIn 260ms ease-out 340ms both;
+      }
+      #tv-intro .tvi-progress i {
+        width: 100%; height: 100%;
+        border-radius: 2px;
+        background: linear-gradient(90deg, #5f9cff 0%, #a8d2ff 58%, #ffd092 100%);
+        transform-origin: 0 50%;
+        transform: scaleX(0);
+        animation: tviProgress 880ms cubic-bezier(0.22, 0.61, 0.36, 1) 320ms both;
+      }
+
+      html.tv-intro-on.tv-intro-exit #tv-intro {
+        pointer-events: none;
+      }
+      html.tv-intro-on.tv-intro-exit .tvi-stage {
+        animation: tviStageOut 220ms cubic-bezier(0.4, 0, 0.2, 1) both;
+      }
+      html.tv-intro-on.tv-intro-skip #tv-intro {
+        pointer-events: none;
+      }
+      html.tv-intro-on.tv-intro-skip .tvi-stage {
+        display: none;
+      }
+
+      @keyframes tviOverlayIn { from { opacity: 0; } to { opacity: 1; } }
+      @keyframes tviAmbient { from { opacity: 0; transform: scale(1.04); } to { opacity: 1; transform: scale(1); } }
+      @keyframes tviOrbA {
+        0% { opacity: 0; transform: translate3d(-4%, 2%, 0) scale(0.9); }
+        55% { opacity: 0.95; }
+        100% { opacity: 0.82; transform: translate3d(2%, -1%, 0) scale(1.05); }
+      }
+      @keyframes tviOrbB {
+        0% { opacity: 0; transform: translate3d(4%, 3%, 0) scale(0.9); }
+        55% { opacity: 0.9; }
+        100% { opacity: 0.78; transform: translate3d(-2%, -2%, 0) scale(1.04); }
+      }
+      @keyframes tviSweep {
+        0% { opacity: 0; transform: translate3d(-45vw, 0, 0) skewX(-14deg); }
+        12% { opacity: 1; }
+        100% { opacity: 0; transform: translate3d(135vw, 0, 0) skewX(-14deg); }
+      }
+      @keyframes tviRing {
+        0% { opacity: 0; transform: translate(-50%, -50%) scale(0.78); }
+        100% { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+      }
+      @keyframes tviLogoIn {
+        0% { opacity: 0; transform: scale(0.82) translateY(10px); }
+        100% { opacity: 1; transform: scale(1) translateY(0); }
+      }
+      @keyframes tviLockup {
+        0% { opacity: 0; transform: translateY(12px); }
+        100% { opacity: 1; transform: translateY(0); }
+      }
+      @keyframes tviSubIn {
+        0% { opacity: 0; transform: translateY(6px); }
+        100% { opacity: 1; transform: translateY(0); }
+      }
+      @keyframes tviFadeIn { from { opacity: 0; } to { opacity: 1; } }
+      @keyframes tviProgress { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+      @keyframes tviStageOut {
+        0% { opacity: 1; transform: scale(1); }
+        100% { opacity: 0; transform: scale(1.035); }
+      }
+      @keyframes tviExitFast { from { opacity: 1; } to { opacity: 0; } }
+    </style>
   </head>
   <body>
+    <!-- TV 端冷启动品牌开场：首帧即画，等 React 首页就绪后淡出并落到首页 -->
+    <div id="tv-intro" aria-hidden="true">
+      <div class="tvi-ambient">
+        <i class="tvi-vignette"></i>
+      </div>
+      <div class="tvi-stage">
+        <div class="tvi-mark">
+          <i class="tvi-glow"></i>
+          <i class="tvi-ring r2"></i>
+          <i class="tvi-ring r1"></i>
+          <div class="tvi-logo"><img src="/src/assets/logo-64.png" alt="" /></div>
+        </div>
+        <div class="tvi-lockup">
+          <span class="tvi-name">Movie<b>SMX</b></span>
+          <span class="tvi-tv">TV</span>
+        </div>
+        <div class="tvi-sub">私人影库 · 即刻开场</div>
+        <div class="tvi-progress"><i></i></div>
+      </div>
+    </div>
     <!-- 统一图标 sprite（smx-icons/unified/sprite.svg），字符串模板用 <use href="#i-槽位名"> -->
     <svg xmlns="http://www.w3.org/2000/svg" style="display:none">
 <symbol id="i-arrow-up" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 7-7 7 7" />

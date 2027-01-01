@@ -3,6 +3,7 @@ import type {
   DoubanCardStatusResult,
   DoubanInterest,
   DoubanInterestPage,
+  DoubanHotItem,
   DoubanStatus,
   DoubanStatusResult
 } from '@shared/types'
@@ -10,7 +11,7 @@ import { titleKey } from '@shared/metakey'
 import { JsonFile } from './store'
 import { getSettings, setSettings, settingsStore } from './stores'
 import { doubanCookieRefresh, doubanCookieSync } from './shell'
-import { httpRequestText, UA } from './http'
+import { httpRequestText, httpText, UA } from './http'
 import { metaDetail } from './meta'
 
 /**
@@ -844,4 +845,114 @@ export function resetDoubanUserCache(): void {
   allInflight = null
   store.set({ ...EMPTY_CACHE })
   void store.flush()
+}
+/* ---------------------------------------------------------------- 豆瓣实时热门 */
+
+interface DoubanHotCache {
+  at: number
+  items: DoubanHotItem[]
+}
+
+const hotStore = new JsonFile<DoubanHotCache>('douban-hot.json', { at: 0, items: [] })
+let hotMem: DoubanHotCache | null = null
+let hotLoading: Promise<DoubanHotItem[]> | null = null
+const HOT_TTL = 10 * 60_000
+
+interface RawHotSubject {
+  title?: string
+  year?: string
+  type_name?: string
+  info?: string
+  card_subtitle?: string
+  pic?: { normal?: string; large?: string }
+  cover?: { url?: string }
+  rating?: { value?: number }
+}
+
+interface RawHotResp {
+  subject_collection_items?: RawHotSubject[]
+}
+
+function isDomesticRegion(text: string): boolean {
+  return /(中国大陆|中国内地|中国香港|中国台湾|内地|大陆|香港|台湾)/.test(text)
+}
+
+async function fetchDoubanHotCollection(collection: string, kind: string): Promise<DoubanHotItem[]> {
+  const url = `https://m.douban.com/rexxar/api/v2/subject_collection/${collection}/items?start=0&count=20`
+  const text = await httpText(url, {
+    timeout: 12000,
+    retries: 0,
+    referer: 'https://m.douban.com/',
+    headers: {
+      'User-Agent': 'Mozilla/5.0 (Linux; Android 11) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36',
+      Accept: 'application/json,text/plain,*/*'
+    }
+  })
+  const data = JSON.parse(text) as RawHotResp
+  const rows = Array.isArray(data.subject_collection_items) ? data.subject_collection_items : []
+  const out: DoubanHotItem[] = []
+  rows.forEach((it, i) => {
+    const name = String(it.title || '').trim()
+    if (!name) return
+    const info = String(it.info || it.card_subtitle || '')
+    const region = info.split('/')[0]?.trim() || ''
+    const score = Number(it.rating?.value)
+    out.push({
+      name,
+      year: it.year ? String(it.year) : '',
+      kind: it.type_name ? String(it.type_name).replace(/电视剧/, '剧集') : kind,
+      region,
+      area: isDomesticRegion(info) ? 'domestic' : 'overseas',
+      score: Number.isFinite(score) && score > 0 ? score : undefined,
+      pic: it.pic?.normal || it.pic?.large || it.cover?.url || '',
+      rank: i + 1
+    })
+  })
+  return out
+}
+
+/** 豆瓣实时热门电影 + 实时热门剧集，按榜单名次交错合并，带本地磁盘缓存 */
+export async function doubanHot(force = false): Promise<DoubanHotItem[]> {
+  const now = Date.now()
+  if (hotMem && !force && now - hotMem.at < HOT_TTL && hotMem.items.length) return hotMem.items
+  if (!hotMem) {
+    const disk = await hotStore.load({ at: 0, items: [] }).catch(() => ({ at: 0, items: [] }))
+    if (disk?.items?.length) hotMem = disk
+  }
+  if (hotMem && !force && Date.now() - hotMem.at < HOT_TTL && hotMem.items.length) return hotMem.items
+  if (hotLoading) return hotLoading
+  hotLoading = (async () => {
+    const [movies, tvs] = await Promise.allSettled([
+      fetchDoubanHotCollection('movie_real_time_hotest', '电影'),
+      fetchDoubanHotCollection('tv_real_time_hotest', '剧集')
+    ])
+    const m = movies.status === 'fulfilled' ? movies.value : []
+    const t = tvs.status === 'fulfilled' ? tvs.value : []
+    if (!m.length && !t.length) {
+      if (hotMem?.items?.length) return hotMem.items
+      throw new Error('豆瓣实时热门暂时无法获取')
+    }
+    const merged: DoubanHotItem[] = []
+    const seen = new Set<string>()
+    const max = Math.max(m.length, t.length)
+    for (let i = 0; i < max; i++) {
+      for (const item of [m[i], t[i]]) {
+        if (!item) continue
+        const k = item.name
+        if (seen.has(k)) continue
+        seen.add(k)
+        merged.push(item)
+      }
+    }
+    merged.forEach((it, i) => {
+      it.rank = i + 1
+    })
+    hotMem = { at: Date.now(), items: merged }
+    hotStore.set(hotMem)
+    void hotStore.flush()
+    return merged
+  })().finally(() => {
+    hotLoading = null
+  })
+  return hotLoading
 }

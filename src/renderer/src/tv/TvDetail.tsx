@@ -5,6 +5,8 @@ import { Icon } from '@/components/Icon'
 import { useStore } from '@/store'
 import { resolveStaticVod } from '@/components/VodCard'
 import { focusFirstTv } from './tvFocus'
+import { claimRestore, findFocusTarget, getViewSnapshot } from './tvViewMemory'
+import { TvPoster } from './TvPoster'
 
 export function TvDetail(): JSX.Element {
   const { siteId = '', vodId = '' } = useParams()
@@ -22,7 +24,28 @@ export function TvDetail(): JSX.Element {
   const [epIdx, setEpIdx] = useState(0)
   const [reloadTick, setReloadTick] = useState(0)
   const initRef = useRef(false)
+  const focusKeyRef = useRef('')
   const [resolvingStatic, setResolvingStatic] = useState(false)
+  /** 记住本片用户最近一次选中的线路/集数：进播放再返回时不要重置回默认线路 */
+  const lineMemKey = `mx.tv.detailLine.${siteId}/${vodId}`
+  const readLineMem = (): { li: number; ei: number } | null => {
+    try {
+      const raw = sessionStorage.getItem(lineMemKey)
+      if (!raw) return null
+      const v = JSON.parse(raw) as { li?: number; ei?: number }
+      if (typeof v.li === 'number' && typeof v.ei === 'number') return { li: v.li, ei: v.ei }
+    } catch {
+      /* ignore */
+    }
+    return null
+  }
+  const writeLineMem = (li: number, ei: number): void => {
+    try {
+      sessionStorage.setItem(lineMemKey, JSON.stringify({ li, ei }))
+    } catch {
+      /* ignore */
+    }
+  }
 
   useEffect(() => {
     let alive = true
@@ -66,8 +89,14 @@ export function TvDetail(): JSX.Element {
         }
         setDetail(d)
         setLoading(false)
+        const mem = readLineMem()
         const hist = history.flatMap((g) => g.items).find((x) => x.siteId === sid && x.vodId === vid)
-        if (hist) {
+        if (mem) {
+          const li = Math.max(0, Math.min((d.lines?.length ?? 1) - 1, mem.li))
+          const epLen = d.lines?.[li]?.episodes?.length ?? 1
+          setLineIdx(li)
+          setEpIdx(Math.max(0, Math.min(epLen - 1, mem.ei)))
+        } else if (hist) {
           const li = Math.max(0, Math.min((d.lines?.length ?? 1) - 1, hist.lineIndex || 0))
           const epLen = d.lines?.[li]?.episodes?.length ?? 1
           setLineIdx(li)
@@ -115,14 +144,48 @@ export function TvDetail(): JSX.Element {
   const playable = lines.length > 0 && episodes.length > 0
 
   useEffect(() => {
-    if (!loading) focusFirstTv()
-  }, [loading])
+    if (loading) return
+    const key = `${siteId}/${vodId}`
+    // 切换其他片源后旧焦点元素被卸载，主动清掉残留焦点，再把焦点送到新页面的播放按钮
+    if (focusKeyRef.current && focusKeyRef.current !== key) {
+      const a = document.activeElement as HTMLElement | null
+      if (a && a !== document.body) a.blur()
+    }
+    focusKeyRef.current = key
+    // 从播放页/其他页返回同一详情记录：优先还原离开前选中的按钮（例如“立即播放”、某集或某个片源）
+    const snap = getViewSnapshot(location.key)
+    const restored = snap?.focus ? findFocusTarget(snap.focus) : null
+    const rr = restored?.getBoundingClientRect()
+    if (
+      restored &&
+      !restored.hasAttribute('disabled') &&
+      rr &&
+      rr.width >= 2 &&
+      rr.height >= 2
+    ) {
+      claimRestore(location.key)
+      const main = document.querySelector<HTMLElement>('.tv-main')
+      if (main) main.scrollTop = snap?.mainTop ?? 0
+      restored.focus({ preventScroll: true })
+      restored.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+      return
+    }
+    // 首次进入详情/没有快照时统一落到主操作按钮；否则会因加载快慢不同，停在左上角“返回”或“立即播放”
+    const def = document.querySelector<HTMLElement>('.tv-detail-page [data-tv-default="1"]')
+    const dr = def?.getBoundingClientRect()
+    if (def && !def.hasAttribute('disabled') && dr && dr.width >= 2 && dr.height >= 2) {
+      def.focus({ preventScroll: true })
+    } else {
+      focusFirstTv()
+    }
+  }, [loading, siteId, vodId, location.key])
 
   const goPlay = (li = lineIdx, ei = epIdx): void => {
     if (!detail) return
     const realLine = Math.max(0, Math.min(lines.length - 1, li))
     const eps = lines[realLine]?.episodes ?? []
     const realEp = Math.max(0, Math.min(eps.length - 1, ei))
+    writeLineMem(realLine, realEp)
     navigate(
       `/play/${encodeURIComponent(detail.siteId)}/${encodeURIComponent(detail.vodId)}/${realLine}/${realEp}?n=${encodeURIComponent(detail.name)}`
     )
@@ -184,7 +247,14 @@ export function TvDetail(): JSX.Element {
       {detail ? (
         <div className="tv-detail-layout">
           <div className="tv-detail-poster">
-            {detail.pic ? <img src={detail.pic} alt="" /> : <span>{title.slice(0, 2)}</span>}
+            <TvPoster
+              src={detail.pic}
+              name={title}
+              siteId={detail.siteId}
+              vodId={detail.vodId}
+              fallbackText={title}
+              loading="eager"
+            />
           </div>
           <div className="tv-detail-info">
             <div className="tv-detail-title-row">
@@ -240,6 +310,7 @@ export function TvDetail(): JSX.Element {
                       onClick={() => {
                         setLineIdx(i)
                         setEpIdx(0)
+                        writeLineMem(i, 0)
                       }}
                     >
                       {l.name || `线路 ${i + 1}`}

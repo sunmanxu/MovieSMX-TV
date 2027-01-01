@@ -28,6 +28,23 @@ type LoaderCallbacksLike = {
   onError: (error: unknown, context: unknown, networkDetails: unknown, stats: unknown) => void
 }
 
+/**
+ * hls.js 的 LoadStats 里我们要写的那几个字段。
+ * 关键点：hls.js 把 frag.stats 直接指向 loader.stats（也就是这个对象的 this.stats），
+ * 不写这里，它的带宽估计就永远停在默认值，既不会降档也不会升档。
+ */
+type LoaderStatsLike = {
+  aborted: boolean
+  loaded: number
+  total: number
+  retry: number
+  bwEstimate: number
+  chunkCount: number
+  loading: { start: number; first: number; end: number }
+  parsing: { start: number; end: number }
+  buffering: { start: number; first: number; end: number }
+}
+
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const BaseLoader = (Hls.DefaultConfig?.loader ?? class {}) as unknown as new (...args: any[]) => any
 
@@ -43,36 +60,70 @@ function createLoader(referer?: string, extraHeaders?: Record<string, string>): 
         for (const [k, v] of Object.entries(extraHeaders)) headers[k] = v
       }
       const timeout = (config as { timeout?: number })?.timeout ?? 30000
+      const stats = (this as unknown as { stats: LoaderStatsLike | null }).stats
+      const startedAt = performance.now()
+      if (stats) {
+        stats.aborted = false
+        stats.loaded = 0
+        stats.total = 0
+        stats.loading.start = startedAt
+        stats.loading.first = 0
+        stats.loading.end = 0
+      }
 
       httpBufferInfo(context.url, { headers, timeout })
         .then(({ data: buf, url: finalUrl }) => {
-          const now = performance.now()
+          const endedAt = performance.now()
+          const bytes = buf.byteLength
+          const elapsedMs = Math.max(1, endedAt - startedAt)
+          // 原生层是整包取回，没有中途进度：结束时间即拿到首字节的时间。
+          // 这样 hls.js 算带宽时用的就是「真实耗时 + 真实字节数」，不再把每个切片都当成无限带宽。
+          const cur = (this as unknown as { stats: LoaderStatsLike | null }).stats
+          if (cur) {
+            cur.aborted = false
+            cur.loaded = bytes
+            cur.total = bytes
+            cur.chunkCount = 1
+            cur.bwEstimate = (bytes * 8) / (elapsedMs / 1000)
+            cur.loading.start = startedAt
+            cur.loading.first = startedAt
+            cur.loading.end = endedAt
+            cur.parsing.start = endedAt
+            cur.parsing.end = endedAt
+            cur.buffering.start = endedAt
+            cur.buffering.first = endedAt
+            cur.buffering.end = endedAt
+          }
           // m3u8 / key 这类请求 hls.js 要字符串，切片才要 ArrayBuffer
           const wantsBinary = context.responseType === 'arraybuffer'
           const data = wantsBinary ? buf : new TextDecoder('utf-8').decode(buf)
           callbacks.onSuccess(
             { url: finalUrl || context.url, data },
-            {
+            cur ?? {
               aborted: false,
-              loaded: buf.byteLength,
+              loaded: bytes,
+              total: bytes,
               retry: 0,
-              total: buf.byteLength,
               chunkCount: 1,
-              bwEstimate: buf.byteLength * 8,
-              loading: { start: now, first: now, end: now },
-              parsing: { start: now, end: now },
-              buffering: { start: now, first: now, end: now }
+              bwEstimate: (bytes * 8) / (elapsedMs / 1000),
+              loading: { start: startedAt, first: startedAt, end: endedAt },
+              parsing: { start: endedAt, end: endedAt },
+              buffering: { start: endedAt, first: endedAt, end: endedAt }
             },
             context
           )
         })
         .catch((err) => {
           console.error('[hlsLoader] 请求失败', context.url, err)
+          const cur = (this as unknown as { stats: LoaderStatsLike | null }).stats
+          if (cur) {
+            cur.loading.end = performance.now()
+          }
           callbacks.onError(
             { code: 0, text: String((err as Error)?.message ?? err) },
             context,
             null,
-            null
+            cur
           )
         })
     }

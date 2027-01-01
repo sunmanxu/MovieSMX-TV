@@ -8,7 +8,7 @@ export interface Site {
   /** 接口地址，例：https://xx.com/api.php/provide/vod/ */
   api: string
   enabled: boolean
-  /** 站点类型：不填或 cms = 苹果 CMS JSON/XML 接口；bili = B站适配；m3u = 点播 M3U；catvod/drpy/xbpq = JS 脚本源；catpaw = 猫源服务包；jar = TVBox Java Spider；html = 网页规则站；python = Python 规则源（TV 无运行时，自动禁用） */
+  /** 站点类型：不填或 cms = 苹果 CMS JSON/XML 接口；bili = B站适配；m3u = 点播 M3U；catvod/drpy/xbpq = JS 脚本源；catpaw = 猫源服务包；jar = TVBox Java Spider；html = 网页规则站；python = TVBox / 影视仓 type=3 Python 规则源 */
   kind?: 'cms' | 'bili' | 'm3u' | 'catvod' | 'drpy' | 'xbpq' | 'catpaw' | 'jar' | 'html' | 'python'
   /** 第三方站点扩展参数（TVBox 的 ext 原样存成 JSON 字符串） */
   ext?: string
@@ -489,6 +489,16 @@ export interface NasEntry {
   playUrl?: string
   /** 剧集/子项 */
   children?: NasEntry[]
+  /** 海报（Jellyfin / Emby） */
+  pic?: string
+  /** 副标题：年份、S01E02 等 */
+  sub?: string
+  /** 原始类型（Emby / Jellyfin 的 Type：Movie / Series / Season / Episode / CollectionFolder ...） */
+  kind?: string
+  /** 简介 */
+  overview?: string
+  /** 评分 */
+  rating?: number
 }
 
 export interface AiChatMessage {
@@ -549,8 +559,10 @@ export interface AppSettings {
   homeShowPicks?: boolean
   /* ---------------- 播放预检与缓冲 ---------------- */
   preflight?: boolean
-  /** HLS 最大缓冲秒数 30/60/120 */
+  /** HLS 最大缓冲秒数 30/60/120/180 */
   bufferSec?: number
+  /** 老存档把 bufferSec:30 当默认值写死了，迁移过一次到 60 后打个标记，之后用户自己选 30 就不再改 */
+  bufferSecMigrated?: boolean
   /* ---------------- TMDB / AI / NAS ---------------- */
   tmdbKey?: string
   aiBase?: string
@@ -580,6 +592,12 @@ export interface AppSettings {
   danmakuSpeed: number
   /** 防止弹幕重叠：没空轨道就等一等，默认开 */
   danmakuNoOverlap: boolean
+  /** 播放页顶部实时信息悬浮条是否显示（默认开） */
+  playerStats: boolean
+  /** 播放页顶部实时信息悬浮条不透明度 0.05~1（默认 0.25） */
+  playerStatsOpacity: number
+  /** TV 播放页左右键单次快进/快退秒数：10 / 30 / 60（默认 10） */
+  tvSeekSec: number
   /** 豆瓣登录 Cookie（可选）：豆瓣对未登录 IP 一律 403 error 004，填了才抓得到评分 */
   doubanCookie?: string
   /** 下载设置：仅 Wi-Fi 下载（默认关） */
@@ -617,6 +635,8 @@ export interface ResolveResult {
   url?: string
   /** true 表示原地址本身就是直链 */
   direct?: boolean
+  /** 片源要求播放器额外携带的请求头（Python playerContent.header 等） */
+  headers?: Record<string, string>
   error?: string
 }
 
@@ -641,6 +661,14 @@ export interface UpdateInfo {
   size?: number
   assetName?: string
   assetUrl?: string
+  /** TV 版拆架构 Release：32 位（armeabi-v7a）安装包 */
+  arch32Name?: string
+  arch32Url?: string
+  arch32Size?: number
+  /** TV 版拆架构 Release：64 位（arm64-v8a）安装包 */
+  arch64Name?: string
+  arch64Url?: string
+  arch64Size?: number
   /** 增量更新补丁（Release 里的 MovieSMX-Android-v旧-to-v新.patch） */
   patchName?: string
   patchUrl?: string
@@ -717,3 +745,15 @@ export const IPC = {
 
 
 
+
+/** 豆瓣实时热门（电影 / 剧集）：搜索页热门推荐用 */
+export interface DoubanHotItem {
+  name: string
+  year?: string
+  kind: string
+  region: string
+  area: 'domestic' | 'overseas'
+  score?: number
+  pic?: string
+  rank: number
+}

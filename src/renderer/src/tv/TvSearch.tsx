@@ -3,11 +3,13 @@ import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerE
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { pinyin } from 'pinyin-pro'
 import qrcode from 'qrcode-generator'
-import type { VodBundle } from '@shared/types'
+import type { DoubanHotItem, VodBundle } from '@shared/types'
 import { CURATED } from '@shared/curated'
 import { Icon } from '@/components/Icon'
 import { loadSubs } from '@/store'
 import { focusFirstTv } from './tvFocus'
+import { syncTvFocusRing } from './tvFocusRing'
+import { TvPoster } from './TvPoster'
 import { cancelTvVoice, listenTvVoice } from './tvVoice'
 import { onTvSearchQrKeyword, startTvSearchQr, stopTvSearchQr } from './tvSearchQr'
 
@@ -18,6 +20,7 @@ const KEYS = [
   'A', 'S', 'D', 'F', 'G', 'H', 'J', 'K', 'L', '-',
   'Z', 'X', 'C', 'V', 'B', 'N', 'M', '·'
 ]
+const DIGITS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0']
 
 const T9_KEYS: Array<{ key: string; letters: string }> = [
   { key: '1', letters: '' },
@@ -28,7 +31,8 @@ const T9_KEYS: Array<{ key: string; letters: string }> = [
   { key: '6', letters: 'MNO' },
   { key: '7', letters: 'PQRS' },
   { key: '8', letters: 'TUV' },
-  { key: '9', letters: 'WXYZ' }
+  { key: '9', letters: 'WXYZ' },
+  { key: '0', letters: '' }
 ]
 const T9_LETTERS: Record<string, string> = Object.fromEntries(T9_KEYS.map((k) => [k.key, k.letters]))
 const T9_CYCLE_MS = 1500
@@ -53,6 +57,21 @@ const HOT_PICKS: Array<{ name: string; year: string; kind: string }> = [
 ]
 
 type PadMode = 't9' | 'qwerty'
+
+const DOMESTIC_STATIC = new Set(['流浪地球2', '繁花', '漫长的季节', '周处除三害', '狂飙', '哪吒之魔童降世', '三体', '让子弹飞', '庆余年2', '我的阿勒泰', '琅琊榜', '隐秘的角落'])
+
+function fallbackHotItems(): DoubanHotItem[] {
+  return HOT_PICKS.map((h, i) => ({
+    name: h.name,
+    year: h.year,
+    kind: h.kind.split(' · ')[0] || '电影',
+    region: '',
+    area: DOMESTIC_STATIC.has(h.name) ? 'domestic' : 'overseas',
+    score: undefined,
+    pic: '',
+    rank: i + 1
+  }))
+}
 
 interface TitleEntry {
   name: string
@@ -163,6 +182,18 @@ function matchRange(title: string, q: string): { start: number; len: number } | 
   return { start: from, len: to - from + 1 }
 }
 
+/** 流式搜索分片回来时不打乱已经显示的卡片顺序，新命中的条目追加到末尾，焦点不会跟着跳走 */
+function stabilizeBundleOrder(prev: VodBundle[], next: VodBundle[]): VodBundle[] {
+  if (!prev.length) return next
+  const order = new Map(prev.map((b, i) => [b.name, i]))
+  const nextPos = new Map(next.map((b, i) => [b.name, i]))
+  return next.slice().sort((a, b) => {
+    const ai = order.has(a.name) ? (order.get(a.name) as number) : prev.length + (nextPos.get(a.name) ?? 0)
+    const bi = order.has(b.name) ? (order.get(b.name) as number) : prev.length + (nextPos.get(b.name) ?? 0)
+    return ai - bi
+  })
+}
+
 export function TvSearch(): JSX.Element {
   const navigate = useNavigate()
   const [params, setParams] = useSearchParams()
@@ -183,6 +214,8 @@ export function TvSearch(): JSX.Element {
   const [qrTip, setQrTip] = useState('')
   const [qrExpired, setQrExpired] = useState(false)
   const [dockOpen, setDockOpen] = useState(!wd)
+  const [hotItems, setHotItems] = useState<DoubanHotItem[]>(fallbackHotItems)
+  const [hotLoading, setHotLoading] = useState(true)
   const [sourceFilter, setSourceFilter] = useState('all')
   const [pool, setPool] = useState<TitleEntry[]>(() => CURATED.map((x) => makeEntry(x.name)))
   const inputRef = useRef<HTMLInputElement>(null)
@@ -240,6 +273,27 @@ export function TvSearch(): JSX.Element {
       }
     }, 120)
     return () => window.clearTimeout(t)
+  }, [])
+
+  /* 热门推荐：真实抓取豆瓣实时热门电影 + 实时热门剧集，失败时退回内置片单 */
+  useEffect(() => {
+    let alive = true
+    const load = async (): Promise<void> => {
+      try {
+        const api = (window.api as unknown as { doubanHot?: (force?: boolean) => Promise<DoubanHotItem[]> }).doubanHot
+        if (!api) return
+        const rows = await api(false)
+        if (alive && Array.isArray(rows) && rows.length) setHotItems(rows)
+      } catch {
+        /* 保留内置兜底片单 */
+      } finally {
+        if (alive) setHotLoading(false)
+      }
+    }
+    void load()
+    return () => {
+      alive = false
+    }
   }, [])
 
   /* 搜索补全词库：精选片单 + 漫威/DC 片池 + 首页缓存 + 播放历史 + 最近搜索 */
@@ -343,12 +397,12 @@ export function TvSearch(): JSX.Element {
     resultFocusRef.current = ''
     const streamId = `${Date.now()}-${Math.random()}`
     const off = window.api.onSearchChunk((sid, list) => {
-      if (alive && sid === streamId) setItems(list)
+      if (alive && sid === streamId) setItems((prev) => stabilizeBundleOrder(prev, list))
     })
     window.api
       .search(wd, streamId)
       .then((list) => {
-        if (alive) setItems(list)
+        if (alive) setItems((prev) => stabilizeBundleOrder(prev, list))
       })
       .catch((err: Error) => {
         if (alive) setError(err.message)
@@ -373,15 +427,29 @@ export function TvSearch(): JSX.Element {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [items, wd])
 
-  // 搜索面板收起（输入框卸载）后焦点不能掉在 body：先接管到结果页里的控件，等结果回来再落到首张海报
+  // 结果增补或筛选后如果当前焦点卡片跑出可视区，立刻滚回可见位置，避免“焦点消失”
+  useEffect(() => {
+    const active = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    if (!active || !resultRef.current?.contains(active)) return
+    const scroller = document.querySelector<HTMLElement>('.tv-search-main')
+    if (!scroller) return
+    const ar = active.getBoundingClientRect()
+    const sr = scroller.getBoundingClientRect()
+    if (ar.top < sr.top + 4 || ar.bottom > sr.bottom - 4) {
+      active.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'auto' })
+    }
+  }, [items, sourceFilter])
+
+  // 结果页挂载/返回后，只要焦点还落在 body 就接住并送到首张海报（流式追加不能把焦点甩丢）
   useEffect(() => {
     if (!wd.trim() || dockOpen) return
     const t = window.setTimeout(() => {
-      if (document.activeElement === document.body) focusFirstResultCard(wd)
+      const active = document.activeElement
+      if (!active || active === document.body || active === document.documentElement) focusFirstResultCard(wd)
     }, 0)
     return () => window.clearTimeout(t)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [wd, dockOpen, loading])
+  }, [wd, dockOpen, loading, items.length])
 
   const sourceCounts = useMemo(() => {
     const map = new Map<string, number>()
@@ -563,6 +631,11 @@ export function TvSearch(): JSX.Element {
       })
       return
     }
+    if (key === '0') {
+      padRef.current = null
+      appendSpace()
+      return
+    }
     const letters = T9_LETTERS[key] ?? ''
     if (!letters) return
     const now = Date.now()
@@ -581,6 +654,14 @@ export function TvSearch(): JSX.Element {
     padRef.current = { key, at: now, char: first }
   }
 
+  const focusVoiceButton = (): void => {
+    window.setTimeout(() => {
+      if (document.querySelector('.tv-voice-layer')) return
+      const btn = document.querySelector<HTMLElement>('.tv-dock-voice:not(.tv-dock-qr)')
+      if (btn && document.contains(btn)) btn.focus({ preventScroll: true })
+    }, 50)
+  }
+
   const cancelVoice = (): void => {
     if (!voiceBusy) return
     voiceRunRef.current += 1
@@ -588,6 +669,7 @@ export function TvSearch(): JSX.Element {
     void cancelTvVoice()
     setVoiceBusy(false)
     setVoiceTip('')
+    focusVoiceButton()
   }
 
   const startVoice = async (): Promise<void> => {
@@ -621,6 +703,7 @@ export function TvSearch(): JSX.Element {
       }
     }
     voiceRafRef.current = window.requestAnimationFrame(tick)
+    let submitted = false
     try {
       const r = await listenTvVoice({
         onLevel: (level) => {
@@ -631,6 +714,7 @@ export function TvSearch(): JSX.Element {
       if (runId !== voiceRunRef.current) return
       setVoiceBusy(false)
       if (r.ok && r.text) {
+        submitted = true
         submit(r.text)
       } else if (r.cancelled) {
         setVoiceTip('')
@@ -641,6 +725,7 @@ export function TvSearch(): JSX.Element {
       if (runId === voiceRunRef.current) {
         window.cancelAnimationFrame(voiceRafRef.current)
         setVoiceBusy(false)
+        if (!submitted) focusVoiceButton()
       }
     }
   }
@@ -648,6 +733,9 @@ export function TvSearch(): JSX.Element {
   const changePad = (mode: PadMode): void => {
     padRef.current = null
     setPadMode(mode)
+    // 键盘布局切换后立刻把悬浮焦点框对齐到当前输入方式按钮，避免停留在旧布局高度
+    window.requestAnimationFrame(() => syncTvFocusRing())
+    window.setTimeout(() => syncTvFocusRing(), 120)
   }
 
   const clearQrTimer = (): void => {
@@ -856,6 +944,55 @@ export function TvSearch(): JSX.Element {
   }
 
   const showDock = !wd || dockOpen
+  const hotOverseas = hotItems.filter((h) => h.area === 'overseas').slice(0, 6)
+  const hotDomestic = hotItems.filter((h) => h.area === 'domestic').slice(0, 6)
+  const renderHotItem = (h: DoubanHotItem, i: number): JSX.Element => (
+    <button
+      key={h.name}
+      type="button"
+      className="tv-hot-item"
+      data-tv-focus
+      onClick={() => submit(h.name)}
+      title={`搜索 ${h.name}`}
+    >
+      <span className="tv-hot-rank">{String(i + 1).padStart(2, '0')}</span>
+      <span className="tv-hot-body">
+        <b>{h.name}</b>
+        <small>
+          {[h.year, h.kind, h.score ? `豆瓣 ${h.score.toFixed(1)}` : ''].filter(Boolean).join(' · ')}
+        </small>
+      </span>
+      <Icon name="chevron-right" size={18} />
+    </button>
+  )
+  const renderHotLists = (
+    <>
+      <div className="tv-explore-section-head">
+        <h2>豆瓣实时热门</h2>
+        <span>{hotLoading ? '正在更新…' : '热剧 · 热门电影 · 遥控器确认即搜'}</span>
+      </div>
+      <div className="tv-hot-cols">
+        <section className="tv-hot-col" aria-label="国外热门">
+          <div className="tv-hot-col-head">
+            <b>国外</b>
+            <small>海外热播</small>
+          </div>
+          <div className="tv-hot-list">
+            {hotOverseas.length ? hotOverseas.map(renderHotItem) : <div className="tv-hot-empty">暂无国外热门</div>}
+          </div>
+        </section>
+        <section className="tv-hot-col" aria-label="国内热门">
+          <div className="tv-hot-col-head">
+            <b>国内</b>
+            <small>华语热播</small>
+          </div>
+          <div className="tv-hot-list">
+            {hotDomestic.length ? hotDomestic.map(renderHotItem) : <div className="tv-hot-empty">暂无国内热门</div>}
+          </div>
+        </section>
+      </div>
+    </>
+  )
 
   return (
     <div className="tv-page tv-search-page">
@@ -958,7 +1095,7 @@ export function TvSearch(): JSX.Element {
                     <button
                       key={k.key}
                       type="button"
-                      className={`tv-dock-key t9-key${k.key === '1' ? ' t9-fn' : ''}`}
+                      className={`tv-dock-key t9-key${k.key === '1' ? ' t9-fn' : ''}${k.key === '0' ? ' t9-zero' : ''}`}
                       data-tv-focus
                       {...holdHandlers(
                         () => pressT9(k.key),
@@ -966,7 +1103,13 @@ export function TvSearch(): JSX.Element {
                       )}
                     >
                       <span className="t9-num">{k.key}</span>
-                      {k.key === '1' ? <span className="t9-sub">分词</span> : <b className="t9-letters">{k.letters}</b>}
+                      {k.key === '1' ? (
+                        <span className="t9-sub">分词</span>
+                      ) : k.key === '0' ? (
+                        <span className="t9-sub">空格</span>
+                      ) : (
+                        <b className="t9-letters">{k.letters}</b>
+                      )}
                     </button>
                   ))}
                 </div>
@@ -974,6 +1117,19 @@ export function TvSearch(): JSX.Element {
 
               {padMode === 'qwerty' ? (
                 <div className="tv-dock-grid ten" onKeyDown={onGridKeyDown}>
+                  <Fragment key="digits">
+                    {DIGITS.map((d) => (
+                      <button
+                        key={`d-${d}`}
+                        type="button"
+                        className="tv-dock-key qwerty-key digit-key"
+                        data-tv-focus
+                        onClick={() => pressDigit(d)}
+                      >
+                        {d}
+                      </button>
+                    ))}
+                  </Fragment>
                   {[KEYS.slice(0, 10), KEYS.slice(10, 20), KEYS.slice(20)].map((row, ri) => (
                     <Fragment key={ri}>
                       {ri === 2 ? <span className="tv-dock-key-gap" aria-hidden="true" /> : null}
@@ -1000,6 +1156,9 @@ export function TvSearch(): JSX.Element {
                 <button type="button" className="tv-dock-key action" data-tv-focus onClick={appendSpace}>
                   空格
                 </button>
+                <button type="button" className="tv-dock-key action" data-tv-focus onClick={clearDraft}>
+                  清空
+                </button>
                 <button
                   type="button"
                   className="tv-dock-key action"
@@ -1007,9 +1166,6 @@ export function TvSearch(): JSX.Element {
                   {...holdHandlers(backspace, clearDraft)}
                 >
                   退格
-                </button>
-                <button type="button" className="tv-dock-key action" data-tv-focus onClick={clearDraft}>
-                  清空
                 </button>
                 <button type="button" className="tv-dock-key action accent" data-tv-focus onClick={() => submit()}>
                   搜索
@@ -1109,24 +1265,7 @@ export function TvSearch(): JSX.Element {
               {!loading && !filteredItems.length && !error ? (
                 <>
                   <div className="tv-hint">没搜到，换个片名或拼音试试，或检查设置里的订阅源。</div>
-                  <div className="tv-explore-section-head tv-result-hot-head">
-                    <h2>换个片名试试</h2>
-                    <span>热门剧集与电影，遥控器确认即搜</span>
-                  </div>
-                  <div className="tv-hot-grid tv-result-hot">
-                    {HOT_PICKS.slice(0, 10).map((h, i) => (
-                      <button key={h.name} type="button" className="tv-hot-item" data-tv-focus onClick={() => submit(h.name)}>
-                        <span className="tv-hot-rank">{String(i + 1).padStart(2, '0')}</span>
-                        <span className="tv-hot-body">
-                          <b>{h.name}</b>
-                          <small>
-                            {h.year} · {h.kind}
-                          </small>
-                        </span>
-                        <Icon name="chevron-right" size={18} />
-                      </button>
-                    ))}
-                  </div>
+                  {renderHotLists}
                 </>
               ) : null}
 
@@ -1135,7 +1274,7 @@ export function TvSearch(): JSX.Element {
                   const first = b.items[0]
                   return (
                     <button
-                      key={`${first.siteId}-${first.vodId}`}
+                      key={b.name}
                       type="button"
                       className="tv-poster-card"
                       data-tv-focus
@@ -1144,7 +1283,7 @@ export function TvSearch(): JSX.Element {
                       }
                     >
                       <span className="tv-poster-pic">
-                        {b.pic ? <img src={b.pic} alt="" loading="lazy" decoding="async" /> : <span>{b.name.slice(0, 2)}</span>}
+                        <TvPoster src={b.pic} name={b.name} siteId={first.siteId} vodId={first.vodId} fallbackText={b.name} />
                         {b.items.length > 1 ? <em>{b.items.length} 源</em> : null}
                         <i className="tv-poster-src">{first.siteName || first.siteId}</i>
                       </span>
@@ -1165,23 +1304,7 @@ export function TvSearch(): JSX.Element {
             </div>
           ) : (
             <div className="tv-explore">
-              <div className="tv-explore-section-head">
-                <h2>热门推荐</h2>
-              </div>
-              <div className="tv-hot-grid">
-                {HOT_PICKS.map((h, i) => (
-                  <button key={h.name} type="button" className="tv-hot-item" data-tv-focus onClick={() => submit(h.name)}>
-                    <span className="tv-hot-rank">{String(i + 1).padStart(2, '0')}</span>
-                    <span className="tv-hot-body">
-                      <b>{h.name}</b>
-                      <small>
-                        {h.year} · {h.kind}
-                      </small>
-                    </span>
-                    <Icon name="chevron-right" size={18} />
-                  </button>
-                ))}
-              </div>
+              {renderHotLists}
             </div>
           )}
         </main>

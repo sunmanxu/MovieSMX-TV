@@ -1,4 +1,4 @@
-import type { NasEntry } from '@shared/types'
+import type { Episode, NasEntry, PlayLine, Vod, VodDetail } from '@shared/types'
 import { JsonFile } from './store'
 import { httpJson, httpPostJson, httpRequestText } from './http'
 
@@ -128,41 +128,104 @@ async function testNas(cfg: NasConfig): Promise<{ ok: boolean; message: string }
   }
 }
 
+const EMBY_PLAYABLE = new Set(['Movie', 'Episode', 'Video', 'MusicVideo', 'Trailer'])
+
+function embyHeaders(token?: string): Record<string, string> {
+  const h: Record<string, string> = {
+    'X-Emby-Authorization': 'MediaBrowser Client="MovieSMX", Device="Android", DeviceId="moviesmx-tv", Version="1.0"',
+    Accept: 'application/json'
+  }
+  if (token) h['X-Emby-Token'] = token
+  return h
+}
+
+function embyImageUrl(base: string, token: string, id: string, tag?: string): string | undefined {
+  if (!id || !tag) return undefined
+  return `${base}/Items/${encodeURIComponent(id)}/Images/Primary?maxHeight=420&quality=90&tag=${encodeURIComponent(tag)}&api_key=${encodeURIComponent(token)}`
+}
+
+function embyPic(base: string, token: string, it: any): string | undefined {
+  const id = String(it?.Id || '')
+  const seriesId = String(it?.SeriesId || '')
+  const seriesTag = String(it?.SeriesPrimaryImageTag || '')
+  if (seriesId && seriesTag) return embyImageUrl(base, token, seriesId, seriesTag)
+  const tag = String(it?.ImageTags?.Primary || it?.PrimaryImageTag || '')
+  return embyImageUrl(base, token, id, tag)
+}
+
+function embyEpCode(it: any): string {
+  const s = Number(it?.ParentIndexNumber)
+  const e = Number(it?.IndexNumber)
+  const parts: string[] = []
+  if (Number.isFinite(s) && s > 0) parts.push(`S${String(s).padStart(2, '0')}`)
+  if (Number.isFinite(e) && e > 0) parts.push(`E${String(e).padStart(2, '0')}`)
+  return parts.join('')
+}
+
+function embyEntry(base: string, token: string, it: any): NasEntry {
+  const id = String(it?.Id || '')
+  const type = String(it?.Type || '')
+  const playable = EMBY_PLAYABLE.has(type)
+  const year = it?.ProductionYear ? String(it.ProductionYear) : ''
+  const epCode = type === 'Episode' ? embyEpCode(it) : ''
+  const genres = Array.isArray(it?.Genres) ? it.Genres.slice(0, 2).join(' / ') : ''
+  const sub = epCode || [year, genres].filter(Boolean).join(' · ')
+  const entry: NasEntry = {
+    name: String(it?.Name || '未命名'),
+    path: id,
+    isDir: !playable,
+    kind: type,
+    sub: sub || undefined,
+    pic: embyPic(base, token, it),
+    overview: it?.Overview ? String(it.Overview) : undefined,
+    rating: Number(it?.CommunityRating) || undefined
+  }
+  if (playable && id) {
+    entry.playUrl = `${base}/Videos/${encodeURIComponent(id)}/stream?static=true&MediaSourceId=${encodeURIComponent(id)}&api_key=${encodeURIComponent(token)}`
+  }
+  return entry
+}
+
 async function listJellyfin(cfg: NasConfig, parentId: string): Promise<NasEntry[]> {
   const info = await ensureJellyfin(cfg)
   const base = normBase(cfg.url)
+  const uid = encodeURIComponent(info.userId)
+  if (!parentId) {
+    try {
+      const views = await httpJson<any>(`${base}/Users/${uid}/Views`, {
+        timeout: 15000,
+        headers: embyHeaders(info.token)
+      })
+      const arr: any[] = Array.isArray(views?.Items) ? views.Items : []
+      if (arr.length) {
+        return arr.map((it) => ({
+          name: String(it?.Name || '媒体库'),
+          path: String(it?.Id || ''),
+          isDir: true,
+          kind: String(it?.Type || 'CollectionFolder'),
+          pic: embyPic(base, info.token, it)
+        }))
+      }
+    } catch {
+      /* 个别老版本不支持 /Views，退回普通 Items 查询 */
+    }
+  }
   const q = new URLSearchParams({
-    ParentId: parentId,
     Recursive: 'false',
-    IncludeItemTypes: 'Movie,Series,Season,Episode,BoxSet,Folder',
-    Fields: 'ProductionYear',
+    IncludeItemTypes: 'Movie,Series,Season,Episode,BoxSet,Folder,Video,MusicVideo',
+    Fields: 'ProductionYear,Genres,Overview,PrimaryImageAspectRatio,SeriesPrimaryImageTag,CommunityRating',
     SortBy: 'SortName',
-    SortOrder: 'Ascending'
+    SortOrder: 'Ascending',
+    Limit: '300'
   })
-  if (!parentId) q.delete('ParentId')
-  const data = await httpJson<any>(
-    `${base}/Users/${encodeURIComponent(info.userId)}/Items?${q.toString()}`,
-    {
-      timeout: 15000,
-      headers: { 'X-Emby-Token': info.token, Accept: 'application/json' }
-    }
-  )
+  if (parentId) q.set('ParentId', parentId)
+  else q.delete('ParentId')
+  const data = await httpJson<any>(`${base}/Users/${uid}/Items?${q.toString()}`, {
+    timeout: 15000,
+    headers: embyHeaders(info.token)
+  })
   const arr: any[] = Array.isArray(data?.Items) ? data.Items : []
-  return arr.map((it) => {
-    const type = String(it?.Type || '')
-    const playable = (type === 'Movie' || type === 'Episode') && it?.Id
-    const id = String(it?.Id || '')
-    const entry: NasEntry = {
-      name: String(it?.Name || '未命名'),
-      path: id,
-      isDir: !playable
-    }
-    if (playable) {
-      entry.playUrl = `${base}/Videos/${encodeURIComponent(id)}/stream?static=true&api_key=${encodeURIComponent(info.token)}`
-      entry.size = Number(it?.Size ?? 0) || undefined
-    }
-    return entry
-  })
+  return arr.map((it) => embyEntry(base, info.token, it))
 }
 
 function xmlEntries(xml: string): Element[] {
@@ -308,3 +371,257 @@ export function nasList(cfg: NasConfig, path: string): Promise<NasEntry[]> {
 }
 
 export { testNas }
+/* ------------------------------------------------------------ Emby 电视端 */
+
+const EMBY_ITEM_FIELDS =
+  'Overview,ProductionYear,Genres,People,CommunityRating,OfficialRating,SeriesPrimaryImageTag,PrimaryImageAspectRatio,MediaSources,Path,RunTimeTicks'
+
+async function embyItems(
+  base: string,
+  info: { token: string; userId: string },
+  params: Record<string, string>
+): Promise<any[]> {
+  const uid = encodeURIComponent(info.userId)
+  const q = new URLSearchParams(params)
+  const data = await httpJson<any>(`${base}/Users/${uid}/Items?${q.toString()}`, {
+    timeout: 15000,
+    headers: embyHeaders(info.token)
+  })
+  return Array.isArray(data?.Items) ? data.Items : []
+}
+
+function embyEpisodeItem(ep: any, lineName: string, fallbackIndex: number): Episode {
+  const n = Number(ep?.IndexNumber)
+  const name =
+    Number.isFinite(n) && n > 0 ? `第${String(n).padStart(2, '0')}集` : String(ep?.Name || `第${fallbackIndex + 1}集`)
+  return {
+    name,
+    url: `mxplay://play?site=emby&flag=${encodeURIComponent(lineName)}&id=${encodeURIComponent(String(ep?.Id || ''))}`
+  }
+}
+
+function embyLinesFromEpisodes(list: any[], lineName: string): PlayLine | null {
+  const episodes = list
+    .filter((ep) => ep && ep.Id)
+    .map((ep, i) => embyEpisodeItem(ep, lineName, i))
+  return episodes.length ? { name: lineName, episodes } : null
+}
+
+/** Emby 条目取详情：电影给单线路，剧集按季展开选集，集给单集播放 */
+export async function embyDetail(cfg: NasConfig, id: string): Promise<VodDetail> {
+  const info = await ensureJellyfin(cfg)
+  const base = normBase(cfg.url)
+  const uid = encodeURIComponent(info.userId)
+  const item = await httpJson<any>(
+    `${base}/Users/${uid}/Items/${encodeURIComponent(id)}?${new URLSearchParams({ Fields: EMBY_ITEM_FIELDS }).toString()}`,
+    { timeout: 15000, headers: embyHeaders(info.token) }
+  )
+  if (!item || !item.Id) throw new Error('Emby 里找不到这个条目')
+
+  const type = String(item.Type || '')
+  const lines: PlayLine[] = []
+  let title = String(item.Name || '未命名')
+
+  if (type === 'Series') {
+    const seasons = await embyItems(base, info, {
+      ParentId: id,
+      Recursive: 'false',
+      IncludeItemTypes: 'Season',
+      SortBy: 'IndexNumber,SortName',
+      SortOrder: 'Ascending',
+      Fields: 'ProductionYear,PrimaryImageAspectRatio'
+    })
+    const eps = await embyItems(base, info, {
+      ParentId: id,
+      Recursive: 'true',
+      IncludeItemTypes: 'Episode',
+      SortBy: 'ParentIndexNumber,IndexNumber,SortName',
+      SortOrder: 'Ascending',
+      Fields: 'Overview,ProductionYear,SeriesPrimaryImageTag,CommunityRating'
+    })
+    const used = new Set<string>()
+    for (const s of seasons) {
+      const sid = String(s.Id || '')
+      const snum = Number(s.IndexNumber)
+      const list = eps.filter((ep) => {
+        const epSid = String(ep.SeasonId || '')
+        if (epSid && sid) return epSid === sid
+        return Number.isFinite(snum) && Number(ep.ParentIndexNumber) === snum
+      })
+      for (const ep of list) used.add(String(ep.Id))
+      const lineName = String(s.Name || (Number.isFinite(snum) && snum > 0 ? `第${snum}季` : '正片'))
+      const line = embyLinesFromEpisodes(list, lineName)
+      if (line) lines.push(line)
+    }
+    const rest = eps.filter((ep) => !used.has(String(ep.Id)))
+    if (rest.length) {
+      if (!lines.length) {
+        const line = embyLinesFromEpisodes(rest, '全部剧集')
+        if (line) lines.push(line)
+      } else {
+        const groups = new Map<number, any[]>()
+        for (const ep of rest) {
+          const k = Number(ep.ParentIndexNumber) || 0
+          const arr = groups.get(k) ?? []
+          arr.push(ep)
+          groups.set(k, arr)
+        }
+        for (const [k, list] of groups) {
+          const line = embyLinesFromEpisodes(list, k > 0 ? `第${k}季` : '其他')
+          if (line) lines.push(line)
+        }
+      }
+    }
+    if (!lines.length) throw new Error('Emby 里这部剧没有可播放的剧集')
+  } else if (type === 'Season') {
+    const eps = await embyItems(base, info, {
+      ParentId: id,
+      Recursive: 'false',
+      IncludeItemTypes: 'Episode',
+      SortBy: 'IndexNumber,SortName',
+      SortOrder: 'Ascending',
+      Fields: 'Overview,ProductionYear,SeriesPrimaryImageTag,CommunityRating'
+    })
+    const lineName = String(item.Name || (Number(item.IndexNumber) > 0 ? `第${item.IndexNumber}季` : '本季'))
+    const line = embyLinesFromEpisodes(eps, lineName)
+    if (line) lines.push(line)
+    if (!lines.length) throw new Error('Emby 里这一季没有可播放的剧集')
+    title = [item.SeriesName, item.Name].filter(Boolean).join(' · ') || title
+  } else if (type === 'Episode') {
+    const lineName =
+      String(item.SeasonName || '') ||
+      (Number(item.ParentIndexNumber) > 0 ? `第${item.ParentIndexNumber}季` : '正片')
+    const line = embyLinesFromEpisodes([item], lineName)
+    if (line) lines.push(line)
+    title = String(item.SeriesName || item.Name || '影片')
+  } else if (EMBY_PLAYABLE.has(type)) {
+    const line = embyLinesFromEpisodes([item], '正片')
+    if (line) lines.push(line)
+  } else {
+    throw new Error('这个 Emby 条目不是可播放的影片')
+  }
+
+  const people = Array.isArray(item.People) ? item.People : []
+  const names = (kind: string, max: number): string =>
+    people
+      .filter((p: any) => String(p?.Type || '').toLowerCase() === kind)
+      .map((p: any) => String(p?.Name || '').trim())
+      .filter(Boolean)
+      .slice(0, max)
+      .join(' / ')
+  const genres = Array.isArray(item.Genres) ? item.Genres.slice(0, 3).join(' / ') : ''
+  const kindLabel =
+    type === 'Series' || type === 'Season' || type === 'Episode' ? '剧集' : type === 'Movie' ? '电影' : type
+  const score = Number(item.CommunityRating)
+
+  return {
+    siteId: 'emby',
+    siteName: 'Emby',
+    vodId: String(item.Id || id),
+    name: title,
+    sub: type === 'Episode' ? [embyEpCode(item), item.Name].filter(Boolean).join(' · ') : '',
+    pic: embyPic(base, info.token, item) || '',
+    remarks: genres || String(item.OfficialRating || ''),
+    year: item.ProductionYear ? String(item.ProductionYear) : '',
+    area: '',
+    lang: '',
+    actor: names('actor', 8),
+    director: names('director', 3),
+    content: String(item.Overview || ''),
+    score: Number.isFinite(score) && score > 0 ? score.toFixed(1) : '',
+    typeName: kindLabel,
+    lines
+  }
+}
+
+/** Emby 播放地址：MP4/WebM 直连静态流；MKV 等容器走 HLS 转码，避免电视 WebView 解不了封装 */
+export async function embyStream(
+  cfg: NasConfig,
+  id: string
+): Promise<{ url: string; headers?: Record<string, string> }> {
+  const info = await ensureJellyfin(cfg)
+  const base = normBase(cfg.url)
+  const uid = encodeURIComponent(info.userId)
+  let item: any = null
+  try {
+    item = await httpJson<any>(
+      `${base}/Users/${uid}/Items/${encodeURIComponent(id)}?${new URLSearchParams({
+        Fields: 'MediaSources,Path'
+      }).toString()}`,
+      { timeout: 12000, headers: embyHeaders(info.token) }
+    )
+  } catch {
+    /* 拿不到媒体信息时退回静态直连 */
+  }
+  const ms = Array.isArray(item?.MediaSources) && item.MediaSources[0] ? item.MediaSources[0] : null
+  const container = String(ms?.Container || item?.Container || '')
+    .toLowerCase()
+    .replace(/\s+/g, '')
+  const streams = Array.isArray(ms?.MediaStreams) ? ms.MediaStreams : []
+  const video = streams.find((s: any) => String(s?.Type || '').toLowerCase() === 'video')
+  const codec = String(video?.Codec || '').toLowerCase()
+  const mp4Like = /(?:^|,)(?:mp4|m4v|mov|webm)(?:,|$)/.test(container)
+  const browserCodec = !codec || codec === 'h264' || codec === 'vp8' || codec === 'vp9' || codec === 'av1'
+  const mediaSourceId = String(ms?.Id || id)
+  if (!container || (mp4Like && browserCodec)) {
+    return {
+      url: `${base}/Videos/${encodeURIComponent(id)}/stream?static=true&MediaSourceId=${encodeURIComponent(mediaSourceId)}&api_key=${encodeURIComponent(info.token)}`,
+      headers: { 'X-Emby-Token': info.token }
+    }
+  }
+  const q = new URLSearchParams({
+    DeviceId: 'moviesmx-tv',
+    MediaSourceId: mediaSourceId,
+    VideoCodec: 'h264',
+    AudioCodec: 'aac,mp3',
+    VideoBitrate: '6000000',
+    AudioBitrate: '192000',
+    MaxAudioChannels: '2',
+    TranscodingProtocol: 'hls',
+    TranscodingContainer: 'ts',
+    SegmentContainer: 'ts',
+    PlaySessionId: `mx${Date.now()}`,
+    api_key: info.token
+  })
+  return {
+    url: `${base}/Videos/${encodeURIComponent(id)}/master.m3u8?${q.toString()}`,
+    headers: { 'X-Emby-Token': info.token }
+  }
+}
+
+/** Emby 搜索：只返回电影/剧集，供全站搜索合并结果 */
+export async function embySearch(cfg: NasConfig, keyword: string): Promise<Vod[]> {
+  const kw = keyword.trim()
+  if (!kw || !cfg.url || (cfg.type !== 'emby' && cfg.type !== 'jellyfin')) return []
+  const info = await ensureJellyfin(cfg)
+  const base = normBase(cfg.url)
+  const list = await embyItems(base, info, {
+    SearchTerm: kw,
+    Recursive: 'true',
+    IncludeItemTypes: 'Movie,Series',
+    Fields: 'ProductionYear,Overview,Genres,PrimaryImageAspectRatio,SeriesPrimaryImageTag,CommunityRating',
+    SortBy: 'SortName',
+    SortOrder: 'Ascending',
+    Limit: '24'
+  })
+  return list.map((it) => {
+    const e = embyEntry(base, info.token, it)
+    const score = Number(it?.CommunityRating)
+    return {
+      siteId: 'emby',
+      siteName: 'Emby',
+      vodId: e.path,
+      name: e.name,
+      pic: e.pic || '',
+      remarks: e.sub || '',
+      year: it?.ProductionYear ? String(it.ProductionYear) : '',
+      area: '',
+      lang: '',
+      actor: '',
+      director: '',
+      content: String(it?.Overview || ''),
+      score: Number.isFinite(score) && score > 0 ? score.toFixed(1) : '',
+      typeName: String(it?.Type || '') === 'Series' ? '剧集' : '电影'
+    }
+  })
+}

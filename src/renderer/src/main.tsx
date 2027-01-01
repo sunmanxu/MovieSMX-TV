@@ -7,6 +7,7 @@ import './styles/tablet-mode.css'
 import './styles/features.css'
 import { bootstrap } from '@native/bootstrap'
 import { initLayout } from '@/lib/layout'
+import { initTvIntro } from './tv/tvIntro'
 
 async function detectTvEdition(): Promise<boolean> {
   try {
@@ -32,6 +33,9 @@ async function start(): Promise<void> {
   if (tv) {
     document.documentElement.classList.add('tv-mode')
     document.documentElement.dataset.tv = '1'
+    // 先把品牌开场覆盖层亮起来（样式内联在 index.html，不用等后面的 CSS/React chunk）
+    document.documentElement.classList.add('tv-intro-on')
+    initTvIntro()
     await import('./styles/tv.css')
     const { installTvCompat } = await import('./tv/tvCompat')
     installTvCompat()

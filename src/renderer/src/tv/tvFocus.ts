@@ -1,5 +1,6 @@
 import { useEffect } from 'react'
 import { syncTvFocusRing } from './tvFocusRing'
+import { isRestorePending } from './tvViewMemory'
 
 const FOCUS_SELECTOR = '[data-tv-focus]'
 const ARROWS = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'])
@@ -63,10 +64,13 @@ function pick(from: FocusItem, list: FocusItem[], dir: Direction): FocusItem | n
     if (b.el === a.el) continue
     const dx = b.x - a.x
     const dy = b.y - a.y
+    // 竖向换行必须跨过足够大的纵向距离：同一排按钮高度不同导致的几像素错位不能被当成「上/下」，
+    // 否则在设置页这类左右两列并排布局里按上/下会横向跳到同排另一列
+    const minDy = Math.max(6, Math.min(a.h, b.h) * 0.35)
     if (dir === 'left' && dx > -4) continue
     if (dir === 'right' && dx < 4) continue
-    if (dir === 'up' && dy > -4) continue
-    if (dir === 'down' && dy < 4) continue
+    if (dir === 'up' && dy > -minDy) continue
+    if (dir === 'down' && dy < minDy) continue
     const primary = horizontal ? Math.abs(dx) : Math.abs(dy)
     const secondary = horizontal ? Math.abs(dy) : Math.abs(dx)
     // 同一行/同一列优先；跨行时按偏斜距离罚分，避免跳到很远的对角卡片
@@ -111,10 +115,89 @@ interface ScrollJob {
 }
 
 /**
- * 应用滚动位置：
- * - 屏幕级页面滚动（.tv-main）、泳道/竖版轨道等大面积滚动走浏览器原生 smooth 滚动，焦点跨行时画面平滑滑过去而不是瞬移；
- *   浏览器原生 smooth 滚动由合成线程驱动，比早先 JS rAF 逐帧写 scrollTop 流畅得多。
- * - 弹窗/小面板等小范围滚动保持即时定位，避免发虚。
+ * 页面主内容区（.tv-main）的纵向平滑滚动用 FLIP 位移实现：
+ * - 实际 scrollTop 立即落到目标位置，键盘逻辑 / 焦点判断 / 焦点环全部按最终坐标算，下一步不会算错；
+ * - 视觉上给页面根节点和焦点环宿主同时加一个反向位移，再用 140ms 的 transform 过渡滑回 0。
+ *   transform 走合成层，不触发整页反复重排重绘，旧电视 WebView 上也能稳定 60 帧；
+ *   之前的原生 smooth / rAF 滚动在这台电视上每帧重绘，滚动 300px 要 400ms 以上，连续按键时焦点会跑出屏幕好几行。
+ */
+interface MainFlip {
+  main: HTMLElement
+  els: HTMLElement[]
+  timer: number
+  keepLayer: boolean
+}
+let mainFlip: MainFlip | null = null
+const MAIN_FLIP_MS = 130
+
+function clearMainFlip(): void {
+  if (!mainFlip) return
+  const { els, timer, keepLayer, main } = mainFlip
+  window.clearTimeout(timer)
+  for (const el of els) {
+    el.style.transition = ''
+    if (keepLayer && el.classList.contains('tv-home')) {
+      // 首页没有 fixed 子元素，保留 0 位移的合成层，避免每次换行都重新建层造成掉帧
+      el.style.transform = 'translate3d(0, 0, 0)'
+    } else {
+      el.style.transform = ''
+      el.style.willChange = ''
+    }
+  }
+  if (!keepLayer) {
+    // 非首页清掉可能残留的 will-change；首页的 .tv-home 层保持常驻
+    main.style.removeProperty('--tv-flip')
+  }
+  mainFlip = null
+}
+
+/** 页面切换等场景：立即结束并清理未完成的位移过渡 */
+export function cancelTvScrollAnimations(): void {
+  clearMainFlip()
+}
+
+/** 主内容区的纵向过渡是否仍在进行（连续按键时先等这一小段过渡结束再走下一步） */
+export function isTvMainFlipBusy(): boolean {
+  return mainFlip !== null
+}
+
+function flipScrollMain(main: HTMLElement, targetTop: number): void {
+  const currentTop = main.scrollTop
+  // 向下滚 scrollTop 增大、内容上移；为了让画面从旧视口出发，先把内容位移到旧位置（正偏移），再滑回 0
+  const delta = targetTop - currentTop
+  if (Math.abs(delta) < 4) {
+    main.scrollTop = targetTop
+    return
+  }
+  clearMainFlip()
+  const els = Array.from(main.children).filter(
+    (c): c is HTMLElement => c instanceof HTMLElement
+  )
+  const keepLayer = Boolean(main.querySelector('.tv-home')) && !main.querySelector('.player-page, .tv-live-player')
+  main.scrollTop = targetTop
+  // 先无过渡地把内容摆回旧视口位置，再强制刷新样式，最后平滑滑到新位置
+  for (const el of els) {
+    el.style.transition = 'none'
+    el.style.transform = `translate3d(0, ${delta}px, 0)`
+    if (keepLayer && el.classList.contains('tv-home')) el.style.willChange = 'transform'
+  }
+  void main.offsetHeight
+  for (const el of els) {
+    el.style.transition = `transform ${MAIN_FLIP_MS}ms cubic-bezier(0.22, 0.61, 0.36, 1)`
+    el.style.transform = 'translate3d(0, 0, 0)'
+  }
+  const entry: MainFlip = { main, els, timer: 0, keepLayer }
+  entry.timer = window.setTimeout(() => {
+    if (mainFlip === entry) clearMainFlip()
+  }, MAIN_FLIP_MS + 10)
+  mainFlip = entry
+}
+
+/**
+ * 平滑滚动：
+ * - 页面主滚动（.tv-main）走上面的 FLIP transform 过渡，既平滑又不让旧 WebView 每帧重绘整页；
+ * - 首页泳道 / 选集轨道的横向滚动仍用浏览器原生 smooth（滚动区域窄，开销小）；
+ * - 弹窗 / 小面板保持即时定位。
  */
 function scrollToSmooth(
   el: HTMLElement,
@@ -123,18 +206,24 @@ function scrollToSmooth(
 ): boolean {
   const currentTop = el.scrollTop
   const currentLeft = el.scrollLeft
+  const targetLeft = left == null ? currentLeft : left
   const dTop = Math.abs(top - currentTop)
-  const dLeft = left == null ? 0 : Math.abs(left - currentLeft)
+  const dLeft = Math.abs(targetLeft - currentLeft)
   if (dTop < 2 && dLeft < 2) return true
-  const bigArea =
-    el.classList.contains('tv-main') ||
-    el.classList.contains('tv-lane-row') ||
-    el.classList.contains('ipc-track')
-  if (!bigArea || typeof el.scrollTo !== 'function') return false
+  if (el.classList.contains('tv-main')) {
+    if (dTop >= 2) {
+      flipScrollMain(el, top)
+      return true
+    }
+    return false
+  }
+  const rowArea =
+    el.classList.contains('tv-lane-row') || el.classList.contains('ipc-track')
+  if (!rowArea || typeof el.scrollTo !== 'function') return false
   try {
     el.scrollTo({
       top,
-      left: left == null ? currentLeft : left,
+      left: targetLeft,
       behavior: 'smooth'
     })
     return true
@@ -153,6 +242,34 @@ function applyScrollJobs(jobs: ScrollJob[]): void {
     job.el.scrollTop = nextTop
     if (nextLeft != null) job.el.scrollLeft = nextLeft
   }
+}
+
+/** 按 TV 焦点系统的方式聚焦指定元素（滚动到可视区并同步焦点环） */
+export function focusTvElement(el: HTMLElement): void {
+  focusEl(el)
+}
+
+/**
+ * 平滑滚动未结束时，当前焦点卡片可能还在屏幕外。
+ * 连续按方向键时先等上一张焦点卡真正进入可视区，再允许移动到下一张/下一行，
+ * 避免选择框在滚动追赶前连着跳出好几屏（会导致焦点环看不见、滚动反复重定向和掉帧）。
+ */
+function focusReadyInMain(active: HTMLElement, main: HTMLElement): boolean {
+  // 主内容区正在做 140ms 的平滑位移过渡时先不接下一步方向键，避免连续按键把过渡打断、选择框连跳多行
+  if (mainFlip) return false
+  const r = active.getBoundingClientRect()
+  const mr = main.getBoundingClientRect()
+  const topLimit = headerHeight() - 2
+  const bottomLimit = mr.bottom - 2
+  if (r.top < topLimit || r.bottom > bottomLimit) return false
+  if (r.left < mr.left - 2 || r.right > mr.right + 2) return false
+  const row = active.closest<HTMLElement>('.tv-lane-row, .ipc-track')
+  if (row) {
+    const rr = row.getBoundingClientRect()
+    // 卡片贴在泳道可视边缘（最后一张卡滚到底）时可能只差零点几像素，留 2px 容差避免方向键被永久吞掉
+    if (r.left < rr.left - 2 || r.right > rr.right + 2) return false
+  }
+  return true
 }
 
 function focusEl(el: HTMLElement): void {
@@ -188,7 +305,8 @@ function focusEl(el: HTMLElement): void {
     // 纵向：支持页面主滚动容器与搜索右侧、设置列表、抽屉/弹窗等嵌套滚动容器
     if (canY) {
       const topPad = isMain ? headerH + 12 : 8
-      const bottomPad = isMain ? 16 : 8
+      // 底部多留一点余量：焦点落在列表最后一项时，下面的说明文字/卡片边框不会被屏幕底边裁掉
+      const bottomPad = isMain ? 28 : 8
       const contentTop = er.top - pr.top + p.scrollTop
       const contentBottom = contentTop + er.height
       const viewTop = p.scrollTop + topPad
@@ -257,7 +375,12 @@ export function focusInScope(
 ): boolean {
   if (preferredSelector) {
     const preferred = scope.querySelector<HTMLElement>(preferredSelector)
-    if (preferred && !(exclude && preferred.closest(exclude))) {
+    if (
+      preferred &&
+      !preferred.hasAttribute('disabled') &&
+      preferred.getAttribute('aria-hidden') !== 'true' &&
+      !(exclude && preferred.closest(exclude))
+    ) {
       const r = preferred.getBoundingClientRect()
       if (r.width >= 2 && r.height >= 2) {
         focusEl(preferred)
@@ -323,6 +446,54 @@ function moveFocus(dir: Direction): boolean {
     return true
   }
 
+  // 顶栏「更多」二级菜单：面板内方向键在按钮间移动；按上键回到顶栏导航（首页/分类/搜索/直播/设置/更多），
+  // 不再需要按返回键退出面板；返回键仍由 TvLayout 负责收起
+  const morePanel = document.querySelector<HTMLElement>('.tv-more-panel')
+  if (morePanel) {
+    const activeNow = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    const inPanel = Boolean(activeNow && morePanel.contains(activeNow))
+    if (!inPanel && activeNow && activeNow.closest('.tv-header')) {
+      // 焦点已按上键回到顶栏：左右切换顶栏按钮，下键重新进入更多面板
+      if (dir === 'down') {
+        const panelList = collect(morePanel)
+        if (panelList.length) {
+          const preferred = panelList.find((it) => it.el.hasAttribute('data-tv-default')) ?? panelList[0]
+          focusEl(preferred.el)
+          return true
+        }
+      } else {
+        const headerRoot = document.querySelector<HTMLElement>('.tv-header')
+        if (headerRoot) {
+          const headerList = collect(headerRoot)
+          const activeItem = findActive(headerList, activeNow)
+          const best = activeItem ? pick(activeItem, headerList, dir) : null
+          if (best) focusEl(best.el)
+          return true
+        }
+      }
+      return true
+    }
+    if (dir === 'up') {
+      const trigger = document.querySelector<HTMLElement>('.tv-more-trigger')
+      if (trigger && activeNow && morePanel.contains(activeNow)) {
+        focusEl(trigger)
+        return true
+      }
+      return true
+    }
+    const panelList = collect(morePanel)
+    if (!panelList.length) return false
+    const activeItem = findActive(panelList, activeNow)
+    if (!activeItem) {
+      const preferred = panelList.find((it) => it.el.hasAttribute('data-tv-default')) ?? panelList[0]
+      focusEl(preferred.el)
+      return true
+    }
+    const best = pick(activeItem, panelList, dir)
+    if (best) focusEl(best.el)
+    return true
+  }
+
   const headerRoot = document.querySelector<HTMLElement>('.tv-header')
   const mainRoot = document.querySelector<HTMLElement>('.tv-main')
   const active = document.activeElement instanceof HTMLElement ? document.activeElement : null
@@ -330,14 +501,49 @@ function moveFocus(dir: Direction): boolean {
   const inMain = Boolean(active && mainRoot && mainRoot.contains(active))
 
   if (inMain && mainRoot && active) {
+    // 连续按方向键时，上一步的平滑滚动可能还没把焦点卡带进屏幕：
+    // 先消费掉这次按键但不移动焦点，限制选择框一次只前进一格，等卡片进屏后再继续。
+    if (!focusReadyInMain(active, mainRoot)) return true
     // 内容区只扫描内容区，不再每次按键都全页 collect + 每个焦点读 boundingClientRect
     const mainList = collect(mainRoot)
     const activeItem = findActive(mainList, active)
     if (!activeItem) return focusFirstInMain(mainRoot)
+    // 个别页面显式指定右键落点（例如直播分类栏按右键直接进入频道卡片，不跳到顶部的“重新拉取”）
+    if (dir === 'right' && active.dataset.tvRightTarget) {
+      const target = mainRoot.querySelector<HTMLElement>(active.dataset.tvRightTarget)
+      if (target) {
+        const tr = target.getBoundingClientRect()
+        if (tr.width >= 2 && tr.height >= 2) {
+          focusEl(target)
+          return true
+        }
+      }
+    }
     const best = pick(activeItem, mainList, dir)
+    // 首页 Hero 轮播圆点：向上直接回顶栏的直播/设置/下载等按钮，不再落回同属 Hero 的“查看详情”
+    const fromHeroDots = dir === 'up' && Boolean(active.closest('.tv-hero-dots'))
+    if (fromHeroDots) {
+      if (headerRoot) {
+        const headerList = collect(headerRoot)
+        const headerBest = pick(activeItem, headerList, dir)
+        if (headerBest) {
+          focusEl(headerBest.el)
+          return true
+        }
+      }
+      return false
+    }
     if (best) {
       focusEl(best.el)
       return true
+    }
+    if (dir === 'left') {
+      const targetSel = active.dataset.tvLeftTarget
+      const target = targetSel ? mainRoot.querySelector<HTMLElement>(targetSel) : null
+      if (target) {
+        focusEl(target)
+        return true
+      }
     }
     // 内容区向下/横向找不到时不再跨列跳回上方；只有向上到顶才交给顶栏
     if (dir === 'up' && headerRoot) {
@@ -353,14 +559,19 @@ function moveFocus(dir: Direction): boolean {
 
   if (inHeader && headerRoot && active) {
     if (dir === 'down') {
-      if (mainRoot) {
-        const target =
-          firstVisible(mainRoot, '[data-tv-default]') ??
-          firstVisible(mainRoot, FOCUS_SELECTOR)
-        if (target) {
-          focusEl(target)
+      const panel = document.querySelector<HTMLElement>('.tv-more-panel')
+      if (panel) {
+        const panelFirst =
+          panel.querySelector<HTMLElement>('[data-tv-default]') ??
+          panel.querySelector<HTMLElement>(FOCUS_SELECTOR)
+        if (panelFirst) {
+          focusEl(panelFirst)
           return true
         }
+      }
+      if (mainRoot) {
+        // 优先落到当前视口里可见的默认项/卡片：页面已滚动时不能再跳回屏幕外的 Hero“立即播放”
+        if (focusFirstInMain(mainRoot)) return true
       }
       return false
     }
@@ -387,6 +598,8 @@ function moveFocus(dir: Direction): boolean {
 
 export function focusFirstTv(preferDefault = true): void {
   const run = (): void => {
+    // 返回旧页面时正在恢复之前的焦点/滚动位置，默认首项（首页“立即播放”）先让位
+    if (isRestorePending()) return
     const mainRoot = document.querySelector<HTMLElement>('.tv-main')
     if (!mainRoot) return
     const active = document.activeElement instanceof HTMLElement ? document.activeElement : null
@@ -405,6 +618,13 @@ export function focusFirstTv(preferDefault = true): void {
   } else {
     window.setTimeout(run, 0)
   }
+  // 从详情/分类返回首页或页面刚挂载时，旧页面的焦点节点可能在首帧后才从 DOM 移除，
+  // 浏览器把 activeElement 落回 BODY；稍后再兜底检查一次，避免首页出现没有焦点环的状态
+  window.setTimeout(() => {
+    const active = document.activeElement
+    if (active && active !== document.body && active !== document.documentElement) return
+    run()
+  }, 160)
 }
 
 /**
@@ -440,6 +660,18 @@ export function useTvRemote(): void {
           e.preventDefault()
           fn()
         }
+        return
+      }
+      // 确定键：电视端原生按键由 MainActivity 转发成合成键盘事件，浏览器不会再对焦点按钮触发默认 click，
+      // 这里统一补上点击（输入框/文本域交给它们自己的 Enter 逻辑）
+      if (e.key === 'Enter') {
+        const active = document.activeElement as HTMLElement | null
+        if (!active || active === document.body || active === document.documentElement) return
+        const tag = active.tagName
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || active.isContentEditable) return
+        e.preventDefault()
+        if (e.repeat) return
+        active.click()
         return
       }
       if (!ARROWS.has(e.key)) return

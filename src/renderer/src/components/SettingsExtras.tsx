@@ -98,7 +98,7 @@ function HomeSection({ sectionClass }: { sectionClass: SettingsSectionClass }): 
 
 function PlaySection({ sectionClass }: { sectionClass: SettingsSectionClass }): JSX.Element {
   const settings = useStore((s) => s.settings)
-  const buf = settings.bufferSec ?? 30
+  const buf = settings.bufferSec ?? 60
   return (
     <section className={sectionClass('play-extra')}>
       <div className="section-head">
@@ -125,7 +125,7 @@ function PlaySection({ sectionClass }: { sectionClass: SettingsSectionClass }): 
           <div className="kv-key">HLS 缓冲</div>
           <div className="kv-value">
             <div className="seg seg-inline">
-              {[30, 60, 120].map((n) => (
+              {[30, 60, 120, 180].map((n) => (
                 <button key={n} type="button" className={buf === n ? 'on' : ''} onClick={() => updateSettings({ bufferSec: n })}>
                   {n} 秒
                 </button>

@@ -242,7 +242,7 @@ public class MediaPlugin extends Plugin {
         call.resolve(r);
     }
 
-    /** 播放页手势调设备屏幕亮度：只覆盖当前窗口亮度，退出播放页时恢复系统亮度 */
+    /** 播放页手势/遥控上下键调设备屏幕亮度：写入系统亮度（电视面板真正生效），并同步窗口亮度兜底 */
     @PluginMethod
     public void setScreenBrightness(PluginCall call) {
         Double raw = call.getDouble("value");
@@ -250,11 +250,32 @@ public class MediaPlugin extends Plugin {
         val = Math.max(0.05f, Math.min(1f, val));
         final float target = val;
         final Activity act = getActivity();
+        boolean systemOk = false;
         if (act != null) {
+            try {
+                if (Settings.System.canWrite(act)) {
+                    android.content.ContentResolver cr = act.getContentResolver();
+                    // 手动调亮度时切到手动模式，避免自动亮度模式覆盖刚设置的系统亮度
+                    int mode = Settings.System.getInt(cr, Settings.System.SCREEN_BRIGHTNESS_MODE,
+                            Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL);
+                    if (mode != Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL) {
+                        Settings.System.putInt(cr, Settings.System.SCREEN_BRIGHTNESS_MODE,
+                                Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL);
+                    }
+                    Settings.System.putInt(cr, Settings.System.SCREEN_BRIGHTNESS,
+                            Math.round(target * 255f));
+                    systemOk = true;
+                }
+            } catch (Throwable ignore) {
+                systemOk = false;
+            }
+            final boolean sysWritten = systemOk;
             act.runOnUiThread(() -> {
                 try {
                     Window win = act.getWindow();
                     WindowManager.LayoutParams lp = win.getAttributes();
+                    // 系统亮度写入成功时仍保留窗口覆盖值，兼容部分电视面板忽略系统亮度的情况；
+                    // 两者使用同一目标值，不会叠加变暗
                     lp.screenBrightness = target;
                     win.setAttributes(lp);
                 } catch (Throwable ignore) {}
@@ -262,10 +283,11 @@ public class MediaPlugin extends Plugin {
         }
         JSObject r = new JSObject();
         r.put("ok", true);
+        r.put("system", systemOk);
         call.resolve(r);
     }
 
-    /** 退出播放页恢复跟随系统亮度 */
+    /** 退出播放页恢复窗口跟随系统亮度（系统亮度已由用户在播放中主动调整，不再回滚） */
     @PluginMethod
     public void resetScreenBrightness(PluginCall call) {
         final Activity act = getActivity();

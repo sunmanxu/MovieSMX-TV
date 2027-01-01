@@ -38,6 +38,9 @@ const initial: State = {
     danmakuLineGap: 2,
     danmakuSpeed: 100,
     danmakuNoOverlap: true,
+    playerStats: true,
+    playerStatsOpacity: 0.25,
+    tvSeekSec: 10,
     followNotify: true,
     followInterval: 30
   },

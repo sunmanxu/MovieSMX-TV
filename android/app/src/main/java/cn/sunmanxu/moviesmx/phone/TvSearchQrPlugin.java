@@ -52,6 +52,10 @@ public class TvSearchQrPlugin extends Plugin {
     private volatile String currentTmdbKey = "";
     private volatile String currentSubUrl = "";
     private volatile String currentSubName = "";
+    private volatile String currentEmbyUrl = "";
+    private volatile String currentEmbyUser = "";
+    private volatile String currentEmbyPass = "";
+    private volatile String currentEmbyKey = "";
     private final List<String> recent = Collections.synchronizedList(new ArrayList<String>());
 
     @PluginMethod
@@ -78,12 +82,20 @@ public class TvSearchQrPlugin extends Plugin {
                 currentTmdbKey = "";
                 currentSubUrl = "";
                 currentSubName = "";
+                currentEmbyUrl = "";
+                currentEmbyUser = "";
+                currentEmbyPass = "";
+                currentEmbyKey = "";
                 if ("settings".equals(pageMode)) {
                     JSONObject st = call.getData().optJSONObject("settings");
                     if (st != null) {
                         currentTmdbKey = sanitizeSetting(st.optString("tmdbKey", ""), 512);
                         currentSubUrl = sanitizeSetting(st.optString("subUrl", ""), 2048);
                         currentSubName = sanitizeSetting(st.optString("subName", ""), 60);
+                        currentEmbyUrl = sanitizeSetting(st.optString("embyUrl", ""), 2048);
+                        currentEmbyUser = sanitizeSetting(st.optString("embyUser", ""), 128);
+                        currentEmbyPass = sanitizeSetting(st.optString("embyPass", ""), 256);
+                        currentEmbyKey = sanitizeSetting(st.optString("embyKey", ""), 512);
                     }
                     currentKeyword = "";
                     recent.clear();
@@ -338,6 +350,11 @@ public class TvSearchQrPlugin extends Plugin {
             String reqTmdbKey = "";
             String reqSubUrl = "";
             String reqSubName = "";
+            String reqEmbyUrl = "";
+            String reqEmbyUser = "";
+            String reqEmbyPass = "";
+            String reqEmbyKey = "";
+            boolean hasEmbyFields = false;
             boolean submit = true;
             try {
                 if (ctype.contains("application/json")) {
@@ -346,6 +363,11 @@ public class TvSearchQrPlugin extends Plugin {
                     reqTmdbKey = o.optString("tmdbKey", "");
                     reqSubUrl = o.optString("subUrl", "");
                     reqSubName = o.optString("subName", "");
+                    reqEmbyUrl = o.optString("embyUrl", "");
+                    reqEmbyUser = o.optString("embyUser", "");
+                    reqEmbyPass = o.optString("embyPass", "");
+                    reqEmbyKey = o.optString("embyKey", "");
+                    hasEmbyFields = o.has("embyUrl") || o.has("embyUser") || o.has("embyPass") || o.has("embyKey");
                     mode = o.optString("mode", "search");
                     submit = o.has("submit") ? o.optBoolean("submit", true) : !"sync".equals(mode);
 
@@ -355,6 +377,11 @@ public class TvSearchQrPlugin extends Plugin {
                     reqTmdbKey = form.containsKey("tmdbKey") ? form.get("tmdbKey") : "";
                     reqSubUrl = form.containsKey("subUrl") ? form.get("subUrl") : "";
                     reqSubName = form.containsKey("subName") ? form.get("subName") : "";
+                    reqEmbyUrl = form.containsKey("embyUrl") ? form.get("embyUrl") : "";
+                    reqEmbyUser = form.containsKey("embyUser") ? form.get("embyUser") : "";
+                    reqEmbyPass = form.containsKey("embyPass") ? form.get("embyPass") : "";
+                    reqEmbyKey = form.containsKey("embyKey") ? form.get("embyKey") : "";
+                    hasEmbyFields = form.containsKey("embyUrl") || form.containsKey("embyUser") || form.containsKey("embyPass") || form.containsKey("embyKey");
                     mode = form.containsKey("mode") ? form.get("mode") : "search";
                     submit = !"sync".equals(mode) && !"clear".equals(mode);
                 } else {
@@ -370,13 +397,29 @@ public class TvSearchQrPlugin extends Plugin {
                 String tmdbKey = sanitizeSetting(reqTmdbKey, 512);
                 String subUrl = sanitizeSetting(reqSubUrl, 2048);
                 String subName = sanitizeSetting(reqSubName, 60);
+                if (hasEmbyFields) {
+                    currentEmbyUrl = sanitizeSetting(reqEmbyUrl, 2048);
+                    currentEmbyUser = sanitizeSetting(reqEmbyUser, 128);
+                    currentEmbyPass = sanitizeSetting(reqEmbyPass, 256);
+                    currentEmbyKey = sanitizeSetting(reqEmbyKey, 512);
+                }
                 boolean addedSub = !subUrl.isEmpty();
+                boolean embySaved = hasEmbyFields && !currentEmbyUrl.isEmpty();
+                boolean embyCleared = hasEmbyFields && currentEmbyUrl.isEmpty();
                 currentTmdbKey = tmdbKey;
                 currentSubUrl = "";
                 currentSubName = "";
-                String message = addedSub
-                        ? "已保存到电视，并添加订阅" + (subName.isEmpty() ? "" : "：" + subName)
-                        : (tmdbKey.isEmpty() ? "已清空电视上的 TMDB Key" : "TMDB Key 已保存到电视");
+                String message;
+                if (addedSub) {
+                    message = "已保存到电视，并添加订阅" + (subName.isEmpty() ? "" : "：" + subName)
+                            + (embySaved ? "；Emby 配置已保存" : "");
+                } else if (embySaved) {
+                    message = "Emby 配置已保存到电视";
+                } else if (embyCleared) {
+                    message = "已断开电视上的 Emby 配置";
+                } else {
+                    message = tmdbKey.isEmpty() ? "已清空电视上的 TMDB Key" : "TMDB Key 已保存到电视";
+                }
                 JSObject resp = new JSObject();
                 resp.put("ok", true);
                 resp.put("mode", "settings");
@@ -384,9 +427,15 @@ public class TvSearchQrPlugin extends Plugin {
                 resp.put("subUrl", subUrl);
                 resp.put("subName", subName);
                 resp.put("addedSub", addedSub);
+                resp.put("embyUrl", hasEmbyFields ? currentEmbyUrl : "");
+                resp.put("embyUser", hasEmbyFields ? currentEmbyUser : "");
+                resp.put("embyPass", hasEmbyFields ? currentEmbyPass : "");
+                resp.put("embyKey", hasEmbyFields ? currentEmbyKey : "");
+                resp.put("embySaved", embySaved);
                 resp.put("message", message);
                 reply(out, 200, "application/json", resp.toString(), false);
-                dispatchSettings(tmdbKey, subUrl, subName, addedSub);
+                dispatchSettings(tmdbKey, subUrl, subName, addedSub, hasEmbyFields,
+                        currentEmbyUrl, currentEmbyUser, currentEmbyPass, currentEmbyKey);
                 return;
             }
 
@@ -453,7 +502,9 @@ public class TvSearchQrPlugin extends Plugin {
         }
     }
 
-    private void dispatchSettings(final String tmdbKey, final String subUrl, final String subName, final boolean addedSub) {
+    private void dispatchSettings(final String tmdbKey, final String subUrl, final String subName, final boolean addedSub,
+                                  final boolean hasEmby,
+                                  final String embyUrl, final String embyUser, final String embyPass, final String embyKey) {
         try {
             Runnable fire = () -> {
                 JSObject data = new JSObject();
@@ -461,6 +512,11 @@ public class TvSearchQrPlugin extends Plugin {
                 data.put("subUrl", subUrl);
                 data.put("subName", subName);
                 data.put("addedSub", addedSub);
+                data.put("embyUrl", embyUrl);
+                data.put("embyUser", embyUser);
+                data.put("embyPass", embyPass);
+                data.put("embyKey", embyKey);
+                data.put("hasEmby", hasEmby);
                 notifyListeners("settings", data);
             };
             if (getActivity() != null) getActivity().runOnUiThread(fire);
@@ -574,6 +630,10 @@ public class TvSearchQrPlugin extends Plugin {
             o.put("tmdbKey", currentTmdbKey);
             o.put("subUrl", currentSubUrl);
             o.put("subName", currentSubName);
+            o.put("embyUrl", currentEmbyUrl);
+            o.put("embyUser", currentEmbyUser);
+            o.put("embyPass", currentEmbyPass);
+            o.put("embyKey", currentEmbyKey);
             o.put("expiresAt", expiresAt);
             return o;
         } catch (Throwable t) {
@@ -589,6 +649,10 @@ public class TvSearchQrPlugin extends Plugin {
         String key = escapeHtml(currentTmdbKey);
         String subUrl = escapeHtml(currentSubUrl);
         String subName = escapeHtml(currentSubName);
+        String embyUrl = escapeHtml(currentEmbyUrl);
+        String embyUser = escapeHtml(currentEmbyUser);
+        String embyPass = escapeHtml(currentEmbyPass);
+        String embyKey = escapeHtml(currentEmbyKey);
         String pushUrl = escapeHtml(path + "/push");
         return "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'>"
                 + "<meta name='viewport' content='width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover'>"
@@ -601,9 +665,10 @@ public class TvSearchQrPlugin extends Plugin {
                 + "h1{margin:6px 0 6px;font-size:22px}p.sub{margin:0 0 14px;color:#9ea2b0;font-size:13.5px;line-height:1.6}"
                 + ".field{display:block;margin-top:14px}.field>span{display:block;margin-bottom:6px;font-size:13px;font-weight:600;color:#dfe3ec}"
                 + ".field>small{display:block;margin:0 0 6px;color:#8f94a3;font-size:12px;line-height:1.5}"
-                + "input[type=text],textarea{display:block;width:100%;padding:13px 14px;font-size:16px;color:#fff;background:#252834;border:1px solid rgba(255,255,255,.14);border-radius:13px;outline:none;font-family:inherit;line-height:1.45}"
+                + ".sep{margin:20px 0 2px;padding-top:16px;border-top:1px solid rgba(255,255,255,.08);font-size:13px;font-weight:700;color:#7cb8ff;letter-spacing:.04em}"
+                + "input[type=text],input[type=password],textarea{display:block;width:100%;padding:13px 14px;font-size:16px;color:#fff;background:#252834;border:1px solid rgba(255,255,255,.14);border-radius:13px;outline:none;font-family:inherit;line-height:1.45}"
                 + "textarea{min-height:80px;resize:vertical;word-break:break-all}"
-                + "input[type=text]:focus,textarea:focus{border-color:#5ac8fa;background:#2a2e3d}"
+                + "input[type=text]:focus,input[type=password]:focus,textarea:focus{border-color:#5ac8fa;background:#2a2e3d}"
                 + "button{margin-top:16px;width:100%;padding:14px;font-size:16px;font-weight:700;border-radius:14px;border:0;cursor:pointer;font-family:inherit;background:#f5f5f7;color:#101013}"
                 + "button:active{transform:scale(.985)}button[disabled]{opacity:.55}"
                 + ".msg{margin-top:14px;padding:11px 14px;border-radius:12px;background:rgba(90,200,250,.14);color:#b7e6ff;font-size:14px;display:none;word-break:break-word}"
@@ -615,23 +680,32 @@ public class TvSearchQrPlugin extends Plugin {
                 + "<form id='f' method='post' action='" + escapeHtml(path) + "'>"
                 + "<label class='field'><span>TMDB API Key</span><small>用于首页高清背景；留空保存即清空电视上的 Key。</small>"
                 + "<input id='tmdb' name='tmdbKey' type='text' maxlength='512' autocomplete='off' autocapitalize='off' spellcheck='false' placeholder='粘贴 TMDB v3 API Key 或 v4 Read Access Token' value=\"" + key + "\"></label>"
-                + "<label class='field'><span>订阅地址</span><small>支持苹果 CMS、M3U、TVBox 与直播源；留空则只保存 TMDB Key。</small>"
+                + "<label class='field'><span>订阅地址</span><small>支持苹果 CMS、M3U、TVBox 与直播源；留空则只保存其他设置。</small>"
                 + "<textarea id='subUrl' name='subUrl' maxlength='2048' autocomplete='off' autocapitalize='off' spellcheck='false' enterkeyhint='next' placeholder='粘贴订阅地址，例如：https://example.com/api.php/provide/vod/'>" + subUrl + "</textarea></label>"
                 + "<label class='field'><span>名称（可选）</span>"
                 + "<input id='subName' name='subName' type='text' maxlength='60' autocomplete='off' placeholder='例如：主力影视源' value=\"" + subName + "\"></label>"
+                + "<div class='sep'>Emby 媒体库（电视顶部「Emby」页）</div>"
+                + "<label class='field'><span>Emby 服务器地址</span><small>例如 http://192.168.1.10:8096；留空保存即断开电视上的 Emby 配置。</small>"
+                + "<input id='embyUrl' name='embyUrl' type='text' maxlength='2048' autocomplete='off' autocapitalize='off' spellcheck='false' enterkeyhint='next' placeholder='http://192.168.1.10:8096' value=\"" + embyUrl + "\"></label>"
+                + "<label class='field'><span>用户名（可选）</span><small>没有 API Key 时填 Emby 账号密码登录。</small>"
+                + "<input id='embyUser' name='embyUser' type='text' maxlength='128' autocomplete='off' autocapitalize='off' spellcheck='false' placeholder='Emby 用户名' value=\"" + embyUser + "\"></label>"
+                + "<label class='field'><span>密码（可选）</span>"
+                + "<input id='embyPass' name='embyPass' type='password' maxlength='256' autocomplete='off' placeholder='Emby 密码' value=\"" + embyPass + "\"></label>"
+                + "<label class='field'><span>API Key（可选）</span><small>可以直接填 Emby 后台生成的 API Key；填了它可不填账号密码。</small>"
+                + "<input id='embyKey' name='embyKey' type='text' maxlength='512' autocomplete='off' autocapitalize='off' spellcheck='false' placeholder='Emby API Key' value=\"" + embyKey + "\"></label>"
                 + "<button id='save' type='submit'>保存到电视</button>"
                 + "</form>"
                 + "<div id='msg' class='msg'></div>"
-                + "<div class='foot'>请保持手机与电视连接同一个 Wi-Fi。保存后电视会立即写入设置；添加订阅后可回到电视点「同步全部订阅」。</div>"
+                + "<div class='foot'>请保持手机与电视连接同一个 Wi-Fi。保存后电视会立即写入设置；添加订阅后可回到电视点「同步全部订阅」，Emby 填好后可直接打开顶部「Emby」页。</div>"
                 + "</main><script>(function(){"
-                + "var f=document.getElementById('f'),tmdb=document.getElementById('tmdb'),url=document.getElementById('subUrl'),nm=document.getElementById('subName'),msg=document.getElementById('msg'),btn=document.getElementById('save');"
+                + "var f=document.getElementById('f'),tmdb=document.getElementById('tmdb'),url=document.getElementById('subUrl'),nm=document.getElementById('subName'),eu=document.getElementById('embyUrl'),euser=document.getElementById('embyUser'),epass=document.getElementById('embyPass'),ekey=document.getElementById('embyKey'),msg=document.getElementById('msg'),btn=document.getElementById('save');"
                 + "function show(t,err){msg.style.display='block';msg.style.background=err?'rgba(255,99,99,.16)':'rgba(90,200,250,.14)';msg.style.color=err?'#ffb8b8':'#b7e6ff';msg.textContent=t;}"
                 + "f.addEventListener('submit',function(e){"
                 + "if(!window.fetch)return;e.preventDefault();btn.disabled=true;"
-                + "fetch('" + pushUrl + "',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({tmdbKey:tmdb.value.trim(),subUrl:url.value.trim(),subName:nm.value.trim()})})"
+                + "fetch('" + pushUrl + "',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({tmdbKey:tmdb.value.trim(),subUrl:url.value.trim(),subName:nm.value.trim(),embyUrl:eu.value.trim(),embyUser:euser.value.trim(),embyPass:epass.value,embyKey:ekey.value.trim()})})"
                 + ".then(function(r){return r.json().then(function(j){return{status:r.status,body:j};});})"
                 + ".then(function(x){btn.disabled=false;show(x.body.message||(x.body.ok?'已保存到电视':'保存失败'),!x.body.ok);"
-                + "if(x.body.ok){if(x.body.addedSub){url.value='';nm.value='';}if(typeof x.body.tmdbKey==='string')tmdb.value=x.body.tmdbKey;}})"
+                + "if(x.body.ok){if(x.body.addedSub){url.value='';nm.value='';}if(typeof x.body.tmdbKey==='string')tmdb.value=x.body.tmdbKey;if(typeof x.body.embyUrl==='string')eu.value=x.body.embyUrl;if(typeof x.body.embyUser==='string')euser.value=x.body.embyUser;if(typeof x.body.embyPass==='string')epass.value=x.body.embyPass;if(typeof x.body.embyKey==='string')ekey.value=x.body.embyKey;}})"
                 + ".catch(function(){btn.disabled=false;show('无法连接电视，请确认电视上的扫码窗口仍然打开',true);});"
                 + "});"
                 + "})();</script></body></html>";

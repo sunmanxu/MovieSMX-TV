@@ -1537,6 +1537,17 @@ body.mx-idle .art-video-player .art-bottom .art-progress {
   background: var(--accent);
 }
 
+/* TV 端按钮选择模式下进度条拖点常显：遥控器可选中并左右拖动进度。
+   ArtPlayer 的 miniProgressBar 在播放中会给拖点 display:none !important，
+   这里用更高优先级（.player-page.tv-nav-focus）覆盖回来，只有按钮选择模式下才放大显示。 */
+html.tv-mode .player-page.tv-nav-focus .art-video-player .art-progress-indicator {
+  display: flex !important;
+  transform: scale(1.4) !important;
+}
+html.tv-mode .player-page.tv-nav-focus .art-video-player .art-progress-indicator:focus {
+  transform: scale(2) !important;
+}
+
 .art-video-player .art-controls {
   height: 44px;
 }

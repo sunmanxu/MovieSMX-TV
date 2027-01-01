@@ -56,16 +56,31 @@ export function normalizePicUrl(raw?: string): string {
   return /^https?:\/\//i.test(out) ? out : ''
 }
 
+function decodeHtmlCode(text: string, radix: number): string {
+  const n = parseInt(text, radix)
+  if (!Number.isFinite(n) || n <= 0 || n > 0x10ffff) return ''
+  try {
+    return String.fromCodePoint(n)
+  } catch {
+    return ''
+  }
+}
+
+/** 采集站经常把引号/书名号转成 HTML 实体，统一解码后再展示和去重 */
+export function decodeHtmlText(input: string): string {
+  return String(input ?? '')
+    .replace(/&#x([0-9a-f]+);/gi, (_m, h: string) => decodeHtmlCode(h, 16))
+    .replace(/&#(\d+);/g, (_m, n: string) => decodeHtmlCode(n, 10))
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&apos;/gi, "'")
+    .replace(/&amp;/gi, '&')
+}
+
 function stripTags(html: string): string {
-  return html
-    .replace(/<br\s*\/?>/gi, '\n')
-    .replace(/<[^>]+>/g, '')
-    .replace(/&nbsp;/g, ' ')
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .trim()
+  return decodeHtmlText(html.replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]+>/g, '')).trim()
 }
 
 /** 把 vod_play_from / vod_play_url 拆成线路 + 集 */
@@ -98,18 +113,18 @@ export function toVod(raw: RawVod, siteId: string, siteName: string): Vod {
     siteId,
     siteName,
     vodId: String(raw.vod_id ?? ''),
-    name: (raw.vod_name ?? '').trim(),
+    name: decodeHtmlText(raw.vod_name ?? '').replace(/\s+/g, ' ').trim(),
     sub: stripTags(raw.vod_sub ?? '').replace(/\s+/g, ' ').slice(0, 300),
     pic: raw.vod_pic ?? '',
-    remarks: raw.vod_remarks ?? '',
-    year: raw.vod_year ?? '',
-    area: raw.vod_area ?? '',
-    lang: raw.vod_lang ?? '',
-    actor: raw.vod_actor ?? '',
-    director: raw.vod_director ?? '',
+    remarks: decodeHtmlText(raw.vod_remarks ?? '').replace(/\s+/g, ' ').trim(),
+    year: decodeHtmlText(raw.vod_year ?? '').trim(),
+    area: decodeHtmlText(raw.vod_area ?? '').trim(),
+    lang: decodeHtmlText(raw.vod_lang ?? '').trim(),
+    actor: decodeHtmlText(raw.vod_actor ?? '').replace(/\s+/g, ' ').trim(),
+    director: decodeHtmlText(raw.vod_director ?? '').replace(/\s+/g, ' ').trim(),
     content: stripTags(raw.vod_content ?? ''),
     score: raw.vod_score ? String(raw.vod_score) : '',
-    typeName: raw.type_name ?? '',
+    typeName: decodeHtmlText(raw.type_name ?? '').trim(),
     ...(raw.vod_class
       ? { classes: stripTags(String(raw.vod_class)).replace(/\s+/g, ' ').trim().slice(0, 200) }
       : {})

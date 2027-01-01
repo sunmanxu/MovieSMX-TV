@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
 import { useLocation, useNavigate, useParams } from 'react-router-dom'
 import Artplayer from 'artplayer'
 import Hls from 'hls.js'
 import { ScreenOrientation } from '@capacitor/screen-orientation'
-import type { DanmakuFetchOptions, DanmakuHit, DanmakuResult, PlayPayload, Vod } from '@shared/types'
+import type { DanmakuFetchOptions, DanmakuHit, DanmakuResult, PlayPayload, Vod, VodDetail } from '@shared/types'
 import { Icon } from '@/components/Icon'
 import { Danmaku } from '@/components/Danmaku'
 import { SubtitleLayer } from '@/components/SubtitleLayer'
@@ -17,9 +17,12 @@ import { makeNativeLoader } from '@/lib/hlsLoader'
 import { applySkipPoint, fwdGlyphHtml, getTitleMem, patchTitleMem, seriesKey, skipBySeconds } from '@/lib/playerMem'
 import type { TitleMem } from '@/lib/playerMem'
 import { useSwipeDismiss } from '@/lib/swipe'
+import { getDownloadProgress, saveDownloadProgress } from '@/lib/downloadProgress'
+import { readLocalPlayback } from '@/lib/localPlayback'
 import { recordHistory, toast, updateSettings, useStore } from '@/store'
 import { focusInScope, moveFocusInScope } from '@/tv/tvFocus'
 import { syncTvFocusRing } from '@/tv/tvFocusRing'
+import { getLastNonPlayerPath, markPlayerExitTarget } from '@/tv/tvReturn'
 
 /**
  * 平板端在 window.api 上多给了两个方法（桌面版没有）：
@@ -34,6 +37,8 @@ interface SourceProbeResult {
   width?: number
   height?: number
   area?: number
+  /** 首分片持续吞吐（KB/s），0 = 很慢/测不动 */
+  kbps?: number
   health?: number
   siteName?: string
   lineName?: string
@@ -42,7 +47,7 @@ interface SourceProbeResult {
 }
 
 interface ExtraApi {
-  check?: (url: string, referer?: string) => Promise<{ ok: boolean; error?: string; blocked?: boolean }>
+  check?: (url: string, referer?: string, headers?: Record<string, string>) => Promise<{ ok: boolean; error?: string; blocked?: boolean }>
   pick?: (
     cands: Vod[],
     lineIndex: number,
@@ -76,6 +81,8 @@ type SourceProbeInfo = {
   area?: number
   width?: number
   height?: number
+  /** 首分片持续吞吐（KB/s） */
+  kbps?: number
   health?: number
 }
 
@@ -178,7 +185,7 @@ const BRIGHT_KEY = 'smx.brightness'
 const PLAYER_CTRL_KEY = 'smx.playerControls.v1'
 
 type PlayerCtrlItem = { name: string; label: string; desc?: string; selector?: string }
-/** 播放控制条里可自由开关的按钮（播放 / 下一集固定显示；上一集仅手机和平板保留） */
+/** 播放控制条里可自由开关的按钮（播放 / 上一集 / 下一集固定显示） */
 const PLAYER_CTRL_ITEMS: PlayerCtrlItem[] = [
   { name: 'mxFwd80', label: '快进 80 秒', desc: '长按打开片头/片尾跳过点' },
   { name: 'mxFwd17', label: '快进 17 秒' },
@@ -227,7 +234,8 @@ function readStoredBrightness(): number {
 function hlsLoader(
   referer?: string,
   onFatal?: (reason: string) => void,
-  opts?: { bufferSec?: number; local?: boolean; decodeMode?: 'hw' | 'sw' }
+  opts?: { bufferSec?: number; local?: boolean; decodeMode?: 'hw' | 'sw' },
+  extraHeaders?: Record<string, string>
 ) {
   return function play(video: HTMLVideoElement, url: string, art: Artplayer): void {
     const host = art as Artplayer & { __hls?: Hls }
@@ -240,29 +248,46 @@ function hlsLoader(
       else art.notice.show = '这个环境不支持 HLS'
       return
     }
-    const bufSec = Math.max(20, Math.min(180, Number(opts?.bufferSec) || 30))
+    const bufSec = Math.max(20, Math.min(240, Number(opts?.bufferSec) || 60))
     const local = Boolean(opts?.local)
     const soft = opts?.decodeMode === 'sw'
+    // 本地缓存走 WebView 默认加载器；hls.js 会按 userConfig 覆盖默认配置，不能显式传 loader: undefined
+    const nativeLoader = local ? undefined : makeNativeLoader(referer, extraHeaders)
     const hls = new Hls({
+      // 缓冲拉大：慢源只有两三百 KB/s 时，30 秒缓冲一抖就见底；提前多存一点才能把卡顿吸收掉
       maxBufferLength: bufSec,
-      maxMaxBufferLength: Math.max(bufSec * 2, 60),
+      maxMaxBufferLength: Math.max(bufSec * 2, 120),
+      // 缓冲区总字节上限跟着秒数走（1080p 4Mbps 约 0.5MB/s：60s≈30MB，120s≈60MB，180s≈90MB）
+      maxBufferSize: bufSec >= 180 ? 110_000_000 : bufSec >= 120 ? 80_000_000 : 50_000_000,
       backBufferLength: Math.min(30, bufSec),
+      // 起播就把首片预取起来，少等一轮
+      startFragPrefetch: true,
+      // 只选不超过播放器尺寸的档位，别硬吃比屏幕还高的流
+      capLevelToPlayerSize: true,
       // 进来之前已经实测过分片，能播就快；播不动就少重试、赶紧换源，别让用户干等
       manifestLoadingTimeOut: 12000,
       manifestLoadingMaxRetry: 1,
       levelLoadingMaxRetry: 1,
       fragLoadingMaxRetry: 2,
-      abrEwmaDefaultEstimate: 4_000_000,
+      // ABR 起播预估压到保守档：很多采集源真实码率只有 1~3Mbps，
+      // 默认给 4Mbps 会让自动降档迟迟不启动，带宽一抖就卡死
+      abrEwmaDefaultEstimate: 1_500_000,
       // 兼容软解：关掉 Worker 多线程与激进预取，个别老设备/奇怪编码更稳
       enableWorker: !soft,
-      maxStarvationDelay: soft ? 2 : 4,
+      // 缓冲快见底时更早降档：3 秒/4 秒比默认的 4/4 保守一点
+      maxStarvationDelay: soft ? 2 : 3,
       maxLoadingDelay: soft ? 2 : 4,
       // 安卓端走原生 HTTP，绕开 WebView 的 CORS / 防盗链；本地缓存地址直接用默认加载器
-      loader: local ? undefined : makeNativeLoader(referer),
-      xhrSetup: referer && !local
+      ...(nativeLoader ? { loader: nativeLoader } : {}),
+      xhrSetup: (referer || extraHeaders) && !local
         ? (xhr): void => {
             try {
-              xhr.setRequestHeader('Referer', referer)
+              if (extraHeaders) {
+                for (const [k, v] of Object.entries(extraHeaders)) xhr.setRequestHeader(k, v)
+              }
+              if (referer && !Object.keys(extraHeaders ?? {}).some((k) => k.toLowerCase() === 'referer')) {
+                xhr.setRequestHeader('Referer', referer)
+              }
             } catch {
               /* 某些环境禁止设置，忽略 */
             }
@@ -273,21 +298,8 @@ function hlsLoader(
     hls.attachMedia(video)
     host.__hls = hls
 
-    // 多档清晰度直接挑最高的那档起播
-    hls.on(Hls.Events.MANIFEST_PARSED, (_e, data) => {
-      if (data.levels.length < 2) return
-      let best = 0
-      let score = -1
-      data.levels.forEach((lv, i) => {
-        const s = (lv.height ?? 0) * 1e6 + (lv.bitrate ?? 0)
-        if (s > score) {
-          score = s
-          best = i
-        }
-      })
-      hls.nextLevel = best
-    })
-
+    // 不再强制锁最高码率档：交给 hls.js ABR 按实测带宽自动选档/降档，
+    // 带宽不够时自动降到能流畅的档，而不是死磕最高档卡住
     let recovered = 0
     hls.on(Hls.Events.ERROR, (_e, data) => {
       if (!data.fatal) return
@@ -316,10 +328,10 @@ function hlsLoader(
 const ICON_PATH = {
   left: 'chevron-left',
   right: 'chevron-right',
-  /** 上一集 */
-  skipPrev: 'skip-prev',
-  /** 下一集 */
-  skipNext: 'skip-next',
+  /** 上一集（与安卓/PC 端一致的“上一首”图标） */
+  skipPrev: 'prev',
+  /** 下一集（与安卓/PC 端一致的“下一首”图标） */
+  skipNext: 'next',
   /** 小窗 */
   windowMini: 'window-mini',
   /** 下载 */
@@ -358,9 +370,15 @@ function ctlRateHtml(r: number): string {
 }
 
 /** 只有图标的按钮（上一集 / 下一集） */
-function ctlIcon(icon: keyof typeof ICON_PATH): string {
-  const svg = ctlSvg(icon, 18, 1.8)
+function ctlIcon(icon: keyof typeof ICON_PATH, size = 18, weight = 1.8): string {
+  const svg = ctlSvg(icon, size, weight)
   return `<span class="mx-ctl mx-ctl-ico">${svg}</span>`
+}
+
+/** TV 遥控器单点/长按左右键快进快退步长选项 */
+const TV_SEEK_OPTIONS = [10, 30, 60] as const
+function tvSeekLabel(sec: number): string {
+  return sec >= 60 ? `${Math.round(sec / 60)} 分钟` : `${sec} 秒`
 }
 
 /** 齿轮角标（设置按钮右下角）：实心齿轮，缩到 12.5px 也读得出是齿轮 */
@@ -489,17 +507,164 @@ function DmxSlider(props: {
   )
 }
 
+interface TvStatData {
+  fps: number | null
+  kbps: number | null
+  width: number
+  height: number
+  buffer: number
+  speedKbps: number | null
+}
+
+const TV_STAT_EMPTY: TvStatData = {
+  fps: null,
+  kbps: null,
+  width: 0,
+  height: 0,
+  buffer: 0,
+  speedKbps: null
+}
+
+function fmtStatRate(v: number | null): string {
+  if (v == null || !Number.isFinite(v)) return '—'
+  if (v >= 1000) return `${(v / 1000).toFixed(2)} Mbps`
+  return `${Math.max(0, Math.round(v))} kbps`
+}
+
+/** TV 播放页顶部实时信息胶囊：独立每秒采样，只刷新自身，不牵动播放器整页重渲染 */
+const TvPlayerStats = memo(function TvPlayerStats({ art, opacity }: { art: Artplayer | null; opacity: number }): JSX.Element {
+  const [data, setData] = useState<TvStatData>(TV_STAT_EMPTY)
+
+  useEffect(() => {
+    if (!art) {
+      setData(TV_STAT_EMPTY)
+      return
+    }
+    let alive = true
+    let lastTs = performance.now()
+    let lastFrames: number | null = null
+    const sample = (): void => {
+      if (!alive) return
+      try {
+        const v = art.video
+        if (!v) return
+        const now = performance.now()
+        const dt = (now - lastTs) / 1000
+        lastTs = now
+        const q = typeof v.getVideoPlaybackQuality === 'function' ? v.getVideoPlaybackQuality() : null
+        const frames = q ? q.totalVideoFrames : null
+        let fps: number | null = null
+        if (frames != null && lastFrames != null && dt > 0.2) {
+          fps = Math.max(0, (frames - lastFrames) / dt)
+        }
+        lastFrames = frames
+
+        let buffer = 0
+        try {
+          const ranges = v.buffered
+          for (let i = 0; i < ranges.length; i++) {
+            if (ranges.start(i) <= v.currentTime + 0.25 && ranges.end(i) >= v.currentTime) {
+              buffer = Math.max(0, ranges.end(i) - v.currentTime)
+              break
+            }
+          }
+        } catch {
+          /* ignore */
+        }
+
+        const hls = (art as Artplayer & { __hls?: Hls }).__hls
+        let kbps: number | null = null
+        let speedKbps: number | null = null
+        if (hls) {
+          const idx =
+            hls.currentLevel >= 0 ? hls.currentLevel : hls.loadLevel >= 0 ? hls.loadLevel : hls.nextLevel
+          const lv = idx >= 0 ? hls.levels?.[idx] : undefined
+          if (lv && lv.bitrate > 0) kbps = lv.bitrate / 1000
+          if (kbps == null) {
+            const br = lv?.bitrate || hls.bandwidthEstimate || 0
+            if (br > 0) kbps = br / 1000
+          }
+          if (hls.bandwidthEstimate > 0) speedKbps = hls.bandwidthEstimate / 1000
+        }
+
+        setData({
+          fps,
+          kbps,
+          width: v.videoWidth || 0,
+          height: v.videoHeight || 0,
+          buffer,
+          speedKbps
+        })
+      } catch {
+        /* 播放器销毁中 */
+      }
+    }
+    sample()
+    const timer = window.setInterval(sample, 1000)
+    return () => {
+      alive = false
+      window.clearInterval(timer)
+    }
+  }, [art])
+
+  const fpsText =
+    data.fps == null ? '—' : data.fps <= 0 ? '0' : data.fps >= 10 ? String(Math.round(data.fps)) : data.fps.toFixed(1)
+
+  return (
+    <div
+      className="tv-player-stats"
+      aria-label="播放实时信息"
+      style={{ opacity: Math.max(0.05, Math.min(1, opacity)) }}
+    >
+      <span className="tps-item">
+        帧数 <b>{fpsText}</b>
+      </span>
+      <span className="tps-item">
+        码率 <b>{fmtStatRate(data.kbps)}</b>
+      </span>
+      <span className="tps-item">
+        分辨率 <b>{data.width > 0 && data.height > 0 ? `${data.width}×${data.height}` : '—'}</b>
+      </span>
+      <span className="tps-item">
+        缓冲 <b>{data.buffer.toFixed(1)}s</b>
+      </span>
+      <span className="tps-item">
+        网速 <b>{fmtStatRate(data.speedKbps)}</b>
+      </span>
+    </div>
+  )
+})
+
 const TV_PLAYER_FOCUS_SEL =
-  'button:not([disabled]), [role="button"], input[type="range"], .art-control:not(.art-control-progress):not(.art-control-thumbnails):not(.art-control-time):not(.art-control-volume):not(.art-control-mxDmInfo):not(.mx-off)'
+  'button:not([disabled]), [role="button"], input[type="range"], .art-progress-indicator, .art-control:not(.art-control-progress):not(.art-control-thumbnails):not(.art-control-time):not(.art-control-volume):not(.art-control-mxDmInfo):not(.mx-off)'
 const TV_PLAYER_FOCUS_EXCLUDE = '.drawer:not(.open)'
 
 export function Player(): JSX.Element {
-  const { siteId = '', vodId = '', line = '0', ep = '0' } = useParams()
-  const lineIndex = Number(line) || 0
-  const epIndex = Number(ep) || 0
+  const params = useParams()
+  const location = useLocation()
+  const isLocalPlay = location.pathname.startsWith('/local-play')
+  const localState = isLocalPlay ? readLocalPlayback() : null
+  const localTasks = localState?.tasks ?? []
+  const siteId = isLocalPlay ? 'local' : params.siteId ?? ''
+  const vodId = isLocalPlay ? localState?.key || 'downloads' : params.vodId ?? ''
+  const lineIndex = isLocalPlay ? 0 : Number(params.line ?? '0') || 0
+  const epIndex = Math.max(0, Number(params.ep ?? '0') || 0)
   const navigate = useNavigate()
+  /** 离开播放页统一回进入前的页面：历史栈正常就后退，否则（深链/旧历史）回到记录来源页 */
+  const exitPlayer = useCallback((): void => {
+    const target = isLocalPlay ? '/downloads' : getLastNonPlayerPath()
+    markPlayerExitTarget(target)
+    const idx = Number((window.history.state as { idx?: number } | null)?.idx ?? 0)
+    if (idx > 0) {
+      navigate(-1)
+    } else {
+      navigate(target, { replace: true })
+    }
+  }, [navigate, isLocalPlay])
   /** 片名可以从 URL 带过来：源站整个挂了也有名字去别的站找 */
-  const nameFromUrl = new URLSearchParams(useLocation().search).get('n') ?? ''
+  const nameFromUrl = isLocalPlay
+    ? localState?.name ?? ''
+    : new URLSearchParams(location.search).get('n') ?? ''
   /** 当前是否 TV 模式：整个播放页生命周期内 html.tv-mode 不会变，用于隐藏电视端无用按钮 */
   const tvMode = typeof document !== 'undefined' && document.documentElement.classList.contains('tv-mode')
 
@@ -510,6 +675,11 @@ export function Player(): JSX.Element {
   const autoNext = settings.autoNext
   const dmOn = settings.danmaku
   const dmOnlyDandan = settings.danmakuOnlyDandan === true
+  const statsOn = settings.playerStats !== false
+  const statsPct = Math.round(Math.max(0.05, Math.min(1, settings.playerStatsOpacity ?? 0.25)) * 100)
+  const tvSeekSec = TV_SEEK_OPTIONS.includes((settings.tvSeekSec ?? 10) as (typeof TV_SEEK_OPTIONS)[number])
+    ? settings.tvSeekSec ?? 10
+    : 10
 
   const [payload, setPayload] = useState<PlayPayload | null>(null)
   const [others, setOthers] = useState<Vod[]>([])
@@ -559,13 +729,24 @@ export function Player(): JSX.Element {
       })
       .map((x) => x.o)
   }, [others, sourceProbes, playedKeys, siteId, vodId, lineIndex, epIndex])
-  /** TV 自动候选排序：绿色可播 → 检测中/未检测 → 不可播；绿色内按分辨率面积大 → 站点健康度高 → 探测耗时短 → 原顺序 */
+  /**
+   * TV 自动候选排序：绿色可播 → 检测中/未检测 → 不可播。
+   * 绿色内先看吞吐：≥700KB/s（约 5.6Mbps，够 1080p 跑满）算「够流畅」，这一档里再挑分辨率最高的；
+   * 不够流畅的按速度从快到慢排；测速测不动的（0）垫底，最后才看站点健康度和探测耗时。
+   * 以前只按分辨率排，慢源照样排第一，换了好几个源还是卡。
+   */
   const orderedAutoCandidates = useMemo(() => {
     const rank = (info?: SourceProbeInfo): number => {
       if (!info) return 1
       if (info.status === 'ok') return 0
       if (info.status === 'loading') return 1
       return 2
+    }
+    const FAST_KBPS = 700
+    const speedRank = (k?: number): number => {
+      if (k == null) return 1
+      if (k <= 0) return 2
+      return k >= FAST_KBPS ? 0 : 1
     }
     return autoCandidates
       .map((c, idx) => ({ c, idx, info: autoProbes[c.key] }))
@@ -574,6 +755,13 @@ export function Player(): JSX.Element {
         const rb = rank(b.info)
         if (ra !== rb) return ra - rb
         if (ra === 0) {
+          const sa = speedRank(a.info?.kbps)
+          const sb = speedRank(b.info?.kbps)
+          if (sa !== sb) return sa - sb
+          if (sa !== 0) {
+            const kd = (b.info?.kbps ?? 0) - (a.info?.kbps ?? 0)
+            if (kd) return kd
+          }
           const areaDiff = (b.info?.area ?? 0) - (a.info?.area ?? 0)
           if (areaDiff) return areaDiff
           const healthDiff = (b.info?.health ?? 0) - (a.info?.health ?? 0)
@@ -593,12 +781,18 @@ export function Player(): JSX.Element {
   const [swapNote, setSwapNote] = useState('')
   const [drawer, setDrawer] = useState(false)
   const [tab, setTab] = useState<'ep' | 'src'>('ep')
-  /** TV 遥控：播放页默认就是按钮选择模式，方向键切换按钮，确定键点击，返回键退出选择 */
-  const [tvNav, setTvNav] = useState(
-    () => typeof document !== 'undefined' && document.documentElement.classList.contains('tv-mode')
-  )
+  /** TV 遥控：播放页默认沉浸播放；按确定键才进入按钮选择模式 */
+  const [tvNav, setTvNav] = useState(false)
   const tvNavRef = useRef(false)
   tvNavRef.current = tvNav
+  /** TV 返回浮层后要还原的焦点按钮/上一级面板选择器 */
+  const tvPendingFocusRef = useRef<string | null>(null)
+  /** 用户主动返回齿轮按钮时，不和“视频就绪后兜底挪回播放键”的逻辑打架 */
+  const tvGearKeepRef = useRef(false)
+  const armTvFocusReturn = (selector: string): void => {
+    if (!document.documentElement.classList.contains('tv-mode') || !tvNavRef.current) return
+    tvPendingFocusRef.current = selector
+  }
   const [tvHint, setTvHint] = useState(false)
   const tvOkTimerRef = useRef<number | null>(null)
   const tvOkLongRef = useRef(false)
@@ -610,13 +804,27 @@ export function Player(): JSX.Element {
   const drawerBodyRef = useRef<HTMLDivElement | null>(null)
   const dmPanelRef = useRef<HTMLDivElement | null>(null)
   const dmGrabRef = useRef<HTMLDivElement | null>(null)
-  useSwipeDismiss(sheetRef, () => setDrawer(false), { axis: 'y', handle: sheetGrabRef })
-  useSwipeDismiss(dmPanelRef, () => setDmPanel(false), {
-    axis: 'y',
-    handle: dmGrabRef,
-    animateOut: true,
-    active: dmPanel
-  })
+  useSwipeDismiss(
+    sheetRef,
+    () => {
+      armTvFocusReturn('.art-control-mxEp')
+      setDrawer(false)
+    },
+    { axis: 'y', handle: sheetGrabRef }
+  )
+  useSwipeDismiss(
+    dmPanelRef,
+    () => {
+      armTvFocusReturn('.art-control-mxDmSet')
+      setDmPanel(false)
+    },
+    {
+      axis: 'y',
+      handle: dmGrabRef,
+      animateOut: true,
+      active: dmPanel
+    }
+  )
 
   const [dmTab, setDmTab] = useState<'look' | 'play'>('look')
   /** 片名对不上时的手动搜索弹窗 */
@@ -761,6 +969,8 @@ export function Player(): JSX.Element {
   // 安卓返回键先关掉这一页的浮层，都关干净了才让 App 去退页面
   useEffect(() => {
     const onBack = (e: Event): void => {
+      // TV 按钮选择模式统一由下方 TV 遥控逻辑处理，避免两级监听同时关层导致焦点/模式一起丢
+      if (document.documentElement.classList.contains('tv-mode')) return
       if (skipMenu) {
         e.preventDefault()
         setSkipMenu(false)
@@ -1194,6 +1404,14 @@ export function Player(): JSX.Element {
 
   // 这次的进度记录（同一站点/影片/线路/集）
   const saved = useMemo(() => {
+    if (isLocalPlay) {
+      const ls = readLocalPlayback()
+      const task = ls?.tasks[epIndex]
+      if (!ls || !task) return null
+      const p = getDownloadProgress(task.id)
+      const pos = p ? Math.floor(p.pos) : task.startAt
+      return pos > 0 ? { position: pos, name: ls.name } : null
+    }
     for (const g of history) {
       const hit = g.items.find(
         (i) => i.siteId === resSiteId && i.vodId === resVodId && i.lineIndex === lineIndex && i.epIndex === epIndex
@@ -1201,7 +1419,7 @@ export function Player(): JSX.Element {
       if (hit) return hit
     }
     return null
-  }, [history, resSiteId, resVodId, lineIndex, epIndex])
+  }, [history, resSiteId, resVodId, lineIndex, epIndex, isLocalPlay])
 
   /* ---------------- 自动换源 ----------------
    * 片源挂着不动是最难受的体验：进来先黑屏、等半天、再手动点重试、再手动去「换片源」。
@@ -1254,7 +1472,7 @@ export function Player(): JSX.Element {
       res = { ok: false, error: String((e as Error)?.message ?? e) }
     }
     const info: SourceProbeInfo = res.ok
-      ? { status: 'ok', ms: res.ms, area: res.area, width: res.width, height: res.height, health: res.health }
+      ? { status: 'ok', ms: res.ms, area: res.area, width: res.width, height: res.height, kbps: res.kbps, health: res.health }
       : { status: 'fail', ms: res.ms, error: res.error || '不能播放', health: res.health }
     cache.set(c.key, { at: Date.now(), info })
     if (cache.size > 200) cache.clear()
@@ -1348,6 +1566,22 @@ export function Player(): JSX.Element {
       )
     }
     const ms = Math.max(0, Math.round(info.ms ?? 0))
+    const kbps = info.kbps
+    const fmtSpeed = (k: number): string =>
+      k >= 1024 ? `${(k / 1024).toFixed(1)}MB/s` : `${Math.max(1, Math.round(k))}KB/s`
+    if (kbps != null) {
+      const verySlow = kbps <= 0 || kbps < 120
+      const slowBySpeed = kbps > 0 && kbps < 450
+      return (
+        <span
+          className={`source-probe ${verySlow ? 'is-bad' : slowBySpeed ? 'is-slow' : 'is-good'}`}
+          title={verySlow ? '能连上但很慢，基本播不动' : slowBySpeed ? '能播，但速度偏慢' : '速度够播'}
+        >
+          <i className="sp-dot" />
+          {verySlow ? '很慢' : slowBySpeed ? '较慢' : '可播'} · {kbps > 0 ? fmtSpeed(kbps) : '—'}
+        </span>
+      )
+    }
     const slow = ms > 2000
     return (
       <span
@@ -1403,6 +1637,7 @@ export function Player(): JSX.Element {
     return Number.isFinite(v.currentTime) && (v.currentTime > 0.05 || v.readyState >= 3)
   }
   const tryAutoSwap = async (reason: string): Promise<boolean> => {
+    if (isLocalPlay) return false
     if (swapLock.current) return false
     const m = swapMeta.current
     const curKey = routeKeyOf(m.siteId, m.vodId, m.lineIndex, m.epIndex)
@@ -1547,6 +1782,44 @@ export function Player(): JSX.Element {
     othersReqRef.current = ''
     setDm(null)
     setError('')
+    if (isLocalPlay) {
+      const ls = readLocalPlayback()
+      if (!ls || !ls.tasks.length) {
+        setError('离线文件不存在，可能已被清理')
+        return () => {
+          alive = false
+        }
+      }
+      const base: Vod = {
+        siteId: 'local',
+        siteName: '离线缓存',
+        vodId: ls.key,
+        name: ls.name,
+        pic: ls.pic,
+        remarks: '',
+        year: '',
+        area: '',
+        lang: '',
+        actor: '',
+        director: '',
+        content: '',
+        score: '',
+        typeName: ''
+      }
+      const localDetail: VodDetail = {
+        ...base,
+        lines: [
+          {
+            name: '离线缓存',
+            episodes: ls.tasks.map((t) => ({ name: t.epName, url: t.url }))
+          }
+        ]
+      }
+      setPayload({ detail: localDetail, others: [] })
+      return () => {
+        alive = false
+      }
+    }
     // 主进程那边有 8 秒超时，这里再兜一层：万一 IPC 卡住，页面也别一直转圈
     const guard = new Promise<never>((_, reject) => {
       window.setTimeout(() => reject(new Error('片源久久没响应，换个片源试试')), 12000)
@@ -1576,11 +1849,11 @@ export function Player(): JSX.Element {
     return () => {
       alive = false
     }
-  }, [siteId, vodId, retryTick])
+  }, [siteId, vodId, retryTick, isLocalPlay, epIndex, location.pathname])
 
   /* TV 起播候选：当前线路其余线路 + 其它站点，去重取前 8 个；同时后台预搜同名片源 */
   useEffect(() => {
-    if (!tvMode) {
+    if (!tvMode || isLocalPlay) {
       setAutoCandidates([])
       return
     }
@@ -1628,11 +1901,11 @@ export function Player(): JSX.Element {
     return () => {
       alive = false
     }
-  }, [tvMode, siteId, vodId, lineIndex, epIndex, detail, others, nameFromUrl])
+  }, [tvMode, siteId, vodId, lineIndex, epIndex, detail, others, nameFromUrl, isLocalPlay])
 
   /* TV 自动候选探测：并发 3 路，每个候选详情→解析→m3u8 首分片 16KB / 直链 2KB，结果缓存 90 秒 */
   useEffect(() => {
-    if (!tvMode || !autoCandidates.length) return
+    if (!tvMode || isLocalPlay || !autoCandidates.length) return
     const probe = extraApi().probeSource
     if (!probe) return
     let alive = true
@@ -1724,7 +1997,7 @@ export function Player(): JSX.Element {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tvMode, started, error, episode, orderedAutoCandidates, siteId, vodId, lineIndex, epIndex])
 
-  /* 播放中 waiting/stalled 卡顿：有未试过的绿色可播源时宽限 3 秒，还没恢复就切过去 */
+  /* 播放中 waiting/stalled 卡顿：有未试过的绿色可播源时给一段宽限，还没恢复就切过去 */
   const armStallSwitch = (): void => {
     if (!tvMode) return
     if (!startedRef.current) return
@@ -1737,7 +2010,11 @@ export function Player(): JSX.Element {
     const green = pickGreenUntried()
     if (!green) return
     const stallStartAt = a.video.currentTime ?? 0
-    // 已经出过画面、正常播放中的源，缓冲宽限放宽到 20 秒，别因为短暂缓冲被误判直接切走
+    // 已经探到明显更快的候选（≥600KB/s）就别死等：宽限缩到 8 秒；没有快源可换才按 20 秒宽限，避免来回乱切
+    const greenItem = orderedAutoRef.current.find((x) => x.c.key === green.key)
+    const greenKbps = greenItem?.info?.kbps ?? 0
+    const graceMs = greenKbps >= 600 ? 8000 : 20000
+    const graceSec = Math.round(graceMs / 1000)
     stallTimerRef.current = window.setTimeout(() => {
       stallTimerRef.current = 0
       const v = a?.video
@@ -1747,8 +2024,8 @@ export function Player(): JSX.Element {
       if (autoTriggeredRef.current.has(nowCur)) return
       const pick = pickGreenUntried()
       if (!pick) return
-      autoSwitchToGreen(pick, '播放卡顿 20 秒')
-    }, 20000)
+      autoSwitchToGreen(pick, `播放卡顿 ${graceSec} 秒`)
+    }, graceMs)
   }
 
   /* 换片源面板：在后台并发实测每个候选站点当前集能否播放，以及整条链路耗时 */
@@ -1773,7 +2050,7 @@ export function Player(): JSX.Element {
           continue
         }
         setSourceProbes((prev) => ({ ...prev, [item.key]: { status: 'loading' } }))
-        let res: { ok: boolean; ms?: number; error?: string; blocked?: boolean }
+        let res: { ok: boolean; ms?: number; error?: string; blocked?: boolean; kbps?: number }
         try {
           res = await probe(item.vod, lineIndex, epIndex)
         } catch (e) {
@@ -1781,7 +2058,7 @@ export function Player(): JSX.Element {
         }
         if (!alive) return
         const info: SourceProbeInfo = res.ok
-          ? { status: 'ok', ms: res.ms }
+          ? { status: 'ok', ms: res.ms, kbps: res.kbps }
           : { status: 'fail', ms: res.ms, error: res.error || '不能播放' }
         sourceProbeCacheRef.current.set(item.key, { at: Date.now(), info })
         setSourceProbes((prev) => ({ ...prev, [item.key]: info }))
@@ -2248,11 +2525,11 @@ export function Player(): JSX.Element {
         setDrawer(false)
         return
       }
-      navigate(-1)
+      exitPlayer()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [dlBusy, dlOpen, dmFind, drawer, gearOpen, miniOn, navigate, skipMenu, subPanel, dmPanel])
+  }, [dlBusy, dlOpen, dmFind, drawer, exitPlayer, gearOpen, miniOn, navigate, skipMenu, subPanel, dmPanel])
 
   /* 小窗状态跟着主进程走；离开播放页时一定收回正常窗口，否则按钮没了就卡在小窗里 */
   useEffect(() => window.api.win.onMini(paintMini), [])
@@ -2287,17 +2564,23 @@ export function Player(): JSX.Element {
       pendingSwitchCarry = null
       // 选集/上下集都在播放页内替换当前历史记录，不要压栈：
       // 否则返回时会沿着看过的集数一路倒退，而不是回到详情页/首页
+      if (isLocalPlay) {
+        navigate(`/local-play/${ei}`, { replace: true })
+        return
+      }
       navigate(`/play/${encodeURIComponent(siteId)}/${encodeURIComponent(vodId)}/${li}/${ei}`, {
         replace: true
       })
     },
-    [navigate, siteId, vodId, tvMode, lineIndex, epIndex]
+    [navigate, siteId, vodId, tvMode, lineIndex, epIndex, isLocalPlay]
   )
 
   /* 系统媒体控制：通知栏 / 锁屏卡片显示片名和集名，按钮回传 window.__mxMedia */
   useEffect(() => {
     const w = window as unknown as { __mxMedia?: (action: string) => string }
     w.__mxMedia = (action: string): string => {
+      // 电视遥控器只有上下左右/OK/主页/返回，系统媒体键/耳机键等外部媒体控制不参与电视版播放
+      if (document.documentElement.classList.contains('tv-mode')) return '0'
       const a = artRef.current
       if (!a) return '0'
       if (action === 'toggle') {
@@ -2344,7 +2627,7 @@ export function Player(): JSX.Element {
           playing,
           hasNext: next >= 0,
           hasPrev: prev >= 0,
-          autoPip: true
+          autoPip: !tvMode
         })
       } catch {
         /* 桌面端没有这个接口时忽略 */
@@ -2362,7 +2645,7 @@ export function Player(): JSX.Element {
       art.off('video:playing', onPlay)
       art.off('video:pause', onPause)
     }
-  }, [art, episode, episode?.name, detail?.name, epIndex, next, prev])
+  }, [art, episode, episode?.name, detail?.name, epIndex, next, prev, tvMode])
 
   useEffect(
     () => () => {
@@ -2673,6 +2956,13 @@ export function Player(): JSX.Element {
       const now = Date.now()
       if (!force && now - lastSaveRef.current < 5000) return
       lastSaveRef.current = now
+      if (isLocalPlay) {
+        const task = readLocalPlayback()?.tasks[epIndex]
+        if (task) {
+          saveDownloadProgress(task.id, Math.floor(currentTime), Number.isFinite(duration) ? Math.floor(duration) : 0)
+        }
+        return
+      }
       void recordHistory({
         siteId: resSiteId,
         siteName: detail?.siteName ?? '',
@@ -2689,7 +2979,7 @@ export function Player(): JSX.Element {
       })
     }
 
-    const mount = (url: string): void => {
+    const mount = (url: string, extraHeaders?: Record<string, string>): void => {
       const isHls = /\.m3u8(\?|$)/i.test(url)
       const localNode = /^https?:\/\/localhost\/_capacitor_(file|content)_\//i.test(url)
       art = new Artplayer({
@@ -2707,7 +2997,8 @@ export function Player(): JSX.Element {
                     if (playbackIsHealthy()) return
                     void tryAutoSwap(reason)
                   },
-                  { bufferSec: settingsRef.current.bufferSec, local: localNode, decodeMode: settingsRef.current.decodeMode ?? 'hw' }
+                  { bufferSec: settingsRef.current.bufferSec, local: localNode, decodeMode: settingsRef.current.decodeMode ?? 'hw' },
+                  extraHeaders
                 )
               }
             }
@@ -2782,13 +3073,12 @@ export function Player(): JSX.Element {
         })
         if (el) ctlRef.current[name] = el
       }
-      // TV 端去掉上一集按钮，让播放/暂停键直接靠最左；手机/平板横屏仍保留上一集
-      if (!tvMode) {
-        mountCtl('mxPrev', 5, 'left', ctlIcon('skipPrev'), '上一集', () => {
-          if (live.current.prev >= 0) goTo(lineIndex, live.current.prev)
-        })
-      }
-      mountCtl('mxNext', 15, 'left', ctlIcon('skipNext'), '下一集', () => {
+      // 上一集固定在底栏最左；TV 端也保留，方便遥控器直接按左键切上一集
+      mountCtl('mxPrev', 5, 'left', ctlIcon('skipPrev', 19, 1.9), '上一集', () => {
+        if (live.current.prev >= 0) goTo(lineIndex, live.current.prev)
+      })
+      // 下一集紧挨播放/暂停键右侧、快进 80 秒按钮左侧（与安卓/PC 端布局一致）
+      mountCtl('mxNext', 15, 'left', ctlIcon('skipNext', 19, 1.9), '下一集', () => {
         if (live.current.next >= 0) goTo(lineIndex, live.current.next)
       })
       // 快进 80 秒 / 17 秒（17 秒是采集站片头广告的常见时长），与 PC 底栏一致
@@ -2803,7 +3093,8 @@ export function Player(): JSX.Element {
       mountCtl('mxFwd17', 18, 'left', fwdGlyphHtml(17), '快进 17 秒', () => skip(17))
       // 选集放最右：index 越大越靠右，设置是 30，所以给它 40
       // 手机屏幕上选集抽屉几乎铺满，跟弹幕设置面板会互相盖住，开一个就收另一个
-      mountCtl('mxEp', 40, 'right', ctlTextHtml('选集 / 片源'), '选集 / 片源', () => {
+      const epLabel = isLocalPlay ? '选集' : '选集 / 片源'
+      mountCtl('mxEp', 40, 'right', ctlTextHtml(epLabel), epLabel, () => {
         setDmPanel(false)
         setDrawer((v) => !v)
       })
@@ -2812,7 +3103,7 @@ export function Player(): JSX.Element {
       if (mxEpEl) {
         mxEpEl.setAttribute('tabindex', '-1')
         mxEpEl.setAttribute('role', 'button')
-        mxEpEl.setAttribute('aria-label', '选集 / 片源')
+        mxEpEl.setAttribute('aria-label', epLabel)
       }
       // 横竖屏按钮只给手机/平板用，TV 端不需要也不挂载
       if (!tvMode) {
@@ -2840,10 +3131,12 @@ export function Player(): JSX.Element {
       mountCtl('mxSpeed', 30, 'right', ctlRateHtml(rateRef.current), '播放速度', () => {
         cycleRate()
       })
-      // 下载：和详情页共用同一套下载队列与弹窗
-      mountCtl('mxDl', 25, 'right', ctlIcon('download'), '下载', () => {
-        openDl()
-      })
+      // 下载：和详情页共用同一套下载队列与弹窗；本地离线播放时本身已是下载内容，不再显示下载
+      if (!isLocalPlay) {
+        mountCtl('mxDl', 25, 'right', ctlIcon('download'), '下载', () => {
+          openDl()
+        })
+      }
       // 平板上去掉「小窗」和「全屏」：小窗是 Electron 的窗口缩小，安卓没有对应动作；
       // 全屏的 WebView requestFullscreen 也不生效，播放页本来就铺满整屏。
 
@@ -2867,6 +3160,13 @@ export function Player(): JSX.Element {
       const bindProgressHud = (): (() => void) => {
         const progress = stage.querySelector<HTMLElement>('.art-progress')
         if (!progress) return () => {}
+        // TV 端进度条拖点可聚焦：加 tabindex 让遥控器能选中，左右键按总时长 5% 拖动进度
+        const indicator = progress.querySelector<HTMLElement>('.art-progress-indicator')
+        if (indicator && document.documentElement.classList.contains('tv-mode')) {
+          indicator.setAttribute('tabindex', '-1')
+          indicator.setAttribute('role', 'slider')
+          indicator.setAttribute('aria-label', '播放进度')
+        }
         let dragId = -1
         let dragStart = 0
         let hideTimer = 0
@@ -3108,8 +3408,10 @@ export function Player(): JSX.Element {
       armWatchdog()
     }
 
-    window.api
-      .resolve(episode.url, referer)
+    const localJob: Promise<{ ok: boolean; url?: string; error?: string; headers?: Record<string, string> }> =
+      Promise.resolve({ ok: true, url: episode.url })
+    const resolveJob = isLocalPlay ? localJob : window.api.resolve(episode.url, referer)
+    resolveJob
       .then(async (r) => {
         if (!alive) return
         if (!r.ok || !r.url) {
@@ -3123,8 +3425,8 @@ export function Player(): JSX.Element {
         }
         // 平板端：先拉一次播放列表，确认这条线路没被 CDN 按区域拒掉，再交给播放器
         const check = extraApi().check
-        if (check && settingsRef.current.preflight !== false) {
-          const c = await check(r.url, referer)
+        if (!isLocalPlay && check && settingsRef.current.preflight !== false) {
+          const c = await check(r.url, referer, r.headers)
           if (!alive) return
           if (!c.ok) {
             const msg = c.blocked
@@ -3138,7 +3440,7 @@ export function Player(): JSX.Element {
             return
           }
         }
-        mount(r.url)
+        mount(r.url, r.headers)
       })
       .catch((err: Error) => {
         if (!alive) return
@@ -3373,7 +3675,7 @@ export function Player(): JSX.Element {
         } catch {
           /* ignore */
         }
-        navigate(-1)
+        exitPlayer()
       }
       if (hit(14)) skipBySeconds(a, -10)
       if (hit(15)) skipBySeconds(a, 10)
@@ -3394,10 +3696,10 @@ export function Player(): JSX.Element {
       window.clearTimeout(timer)
       window.removeEventListener('keydown', onKey)
     }
-  }, [dmFind, skipMenu, gearOpen, lineIndex, navigate, cycleRate])
+  }, [dmFind, skipMenu, gearOpen, lineIndex, navigate, cycleRate, exitPlayer])
 
-  /* TV 遥控：播放页默认处于按钮选择模式。
-     上下左右只移动按钮焦点，确定键点击当前按钮；不再用方向键快进、调音量或切集。 */
+  /* TV 遥控：沉浸播放时左右键快退/快进（长按连续快进），上下键调亮度；只有按确定键才进入按钮选择模式，
+     进入后再用方向键选按钮、确定键执行、返回键退出选择。 */
   useEffect(() => {
     const isTv = (): boolean => document.documentElement.classList.contains('tv-mode')
     if (!isTv()) return
@@ -3486,7 +3788,123 @@ export function Player(): JSX.Element {
         tvOkTimerRef.current = null
       }
     }
+    let heldSeekKey: 'ArrowLeft' | 'ArrowRight' | null = null
+    let seekHoldDelay = 0
+    let seekHoldRepeat = 0
+    let seekHoldStart = 0
+    let heldBrightKey: 'ArrowUp' | 'ArrowDown' | null = null
+    let brightHoldDelay = 0
+    let brightHoldRepeat = 0
+    let brightHoldStart = 0
+    let brightHudTimer = 0
+    const clearSeekHold = (): void => {
+      if (seekHoldDelay) {
+        window.clearTimeout(seekHoldDelay)
+        seekHoldDelay = 0
+      }
+      if (seekHoldRepeat) {
+        window.clearInterval(seekHoldRepeat)
+        seekHoldRepeat = 0
+      }
+      heldSeekKey = null
+    }
+    const clearBrightHold = (): void => {
+      if (brightHoldDelay) {
+        window.clearTimeout(brightHoldDelay)
+        brightHoldDelay = 0
+      }
+      if (brightHoldRepeat) {
+        window.clearInterval(brightHoldRepeat)
+        brightHoldRepeat = 0
+      }
+      heldBrightKey = null
+    }
+    const clearTvHolds = (): void => {
+      clearSeekHold()
+      clearBrightHold()
+    }
+    const tvSeekStep = (dir: 1 | -1): void => {
+      const a = artRef.current
+      if (!a) return
+      const sec = settingsRef.current.tvSeekSec || 10
+      skipBySeconds(a, dir * sec)
+      const cur = Number.isFinite(a.currentTime) ? a.currentTime : 0
+      const dur = Number.isFinite(a.video?.duration) && a.video.duration > 0 ? a.video.duration : a.duration || 0
+      showNote(`${dir > 0 ? '快进' : '快退'} ${tvSeekLabel(sec)} · ${fmtTime(cur)}${dur > 0 ? ` / ${fmtTime(dur)}` : ''}`, 1600)
+    }
+    const startTvSeek = (key: 'ArrowLeft' | 'ArrowRight'): void => {
+      if (heldSeekKey === key) return
+      clearSeekHold()
+      heldSeekKey = key
+      seekHoldStart = Date.now()
+      const dir: 1 | -1 = key === 'ArrowRight' ? 1 : -1
+      // 单按按设置步长（10/30/60 秒）跳一次；按住 0.35 秒后每 180ms 按同一步长继续走，最多连续 8 秒保护
+      tvSeekStep(dir)
+      seekHoldDelay = window.setTimeout(() => {
+        if (heldSeekKey !== key) return
+        seekHoldRepeat = window.setInterval(() => {
+          if (heldSeekKey !== key || Date.now() - seekHoldStart > 8000) {
+            clearSeekHold()
+            return
+          }
+          tvSeekStep(dir)
+        }, 180)
+      }, 350)
+    }
+    const tvBrightStep = (delta: number): void => {
+      const next = Math.round(clampNum(brightnessRef.current + delta, 0.05, 1) * 100) / 100
+      brightnessRef.current = next
+      let native = false
+      try {
+        native = typeof window.api.media?.setScreenBrightness === 'function'
+      } catch {
+        native = false
+      }
+      if (native) {
+        try {
+          void window.api.media.setScreenBrightness?.(next)
+        } catch {
+          /* ignore */
+        }
+      }
+      const video = document.querySelector<HTMLVideoElement>('.player-page video')
+      if (native) {
+        // 原生窗口亮度生效时不叠 CSS 滤镜，避免双重变暗
+        if (video) video.style.filter = ''
+      } else if (video) {
+        // 有些电视/盒子不响应窗口亮度，画面再套一层 CSS 亮度兜底
+        video.style.filter = `brightness(${(0.35 + next * 0.65).toFixed(3)})`
+      }
+      try {
+        localStorage.setItem(BRIGHT_KEY, String(next))
+      } catch {
+        /* ignore */
+      }
+      setGestureHud({ kind: 'brightness', value: next })
+      if (brightHudTimer) window.clearTimeout(brightHudTimer)
+      brightHudTimer = window.setTimeout(() => setGestureHud(null), 1700)
+    }
+    const startTvBright = (key: 'ArrowUp' | 'ArrowDown'): void => {
+      if (heldBrightKey === key) return
+      clearBrightHold()
+      heldBrightKey = key
+      brightHoldStart = Date.now()
+      const dir = key === 'ArrowUp' ? 1 : -1
+      // 单按调 5%；按住 0.35 秒后每 110ms 再调一档，最多连续 8 秒保护
+      tvBrightStep(dir * 0.05)
+      brightHoldDelay = window.setTimeout(() => {
+        if (heldBrightKey !== key) return
+        brightHoldRepeat = window.setInterval(() => {
+          if (heldBrightKey !== key || Date.now() - brightHoldStart > 8000) {
+            clearBrightHold()
+            return
+          }
+          tvBrightStep(dir * 0.05)
+        }, 110)
+      }, 350)
+    }
     const enterNav = (): void => {
+      clearTvHolds()
       tvNavRef.current = true
       document.body.classList.remove('mx-idle')
       window.dispatchEvent(new Event('mx:player-wake'))
@@ -3494,7 +3912,10 @@ export function Player(): JSX.Element {
       focusPreferred()
     }
     const exitNav = (): void => {
+      clearTvHolds()
       tvNavRef.current = false
+      tvPendingFocusRef.current = null
+      tvGearKeepRef.current = false
       clearOk()
       setTvNav(false)
       const a = document.activeElement as HTMLElement | null
@@ -3508,8 +3929,6 @@ export function Player(): JSX.Element {
     }
     const onKeyDown = (e: KeyboardEvent): void => {
       if (!isTv()) return
-      // TV 遥控事件在捕获阶段会阻止冒泡，这里主动给闲置计时器续命，免得正在按键时界面自己收起
-      window.dispatchEvent(new Event('mx:player-wake'))
       const t = e.target as HTMLElement | null
       const typing = Boolean(t && /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))
       const code = e.keyCode || e.which || 0
@@ -3525,32 +3944,31 @@ export function Player(): JSX.Element {
       const ov = overlay()
       const nav = tvNavRef.current || Boolean(ov)
       if (typing && !nav) return
-      // 遥控器播放/暂停键：无论是否处于按钮选择模式、无论是否缓冲卡顿，都按 video.paused 显式控制
-      if (key === 'MediaPlayPause' || code === 85 || code === 179) {
-        e.preventDefault()
-        e.stopImmediatePropagation()
-        togglePlayback(artRef.current)
-        return
-      }
-      // 菜单键进入/重新聚焦按钮选择模式
-      if (key === 'ContextMenu' || code === 82 || key.toLowerCase() === 'm') {
-        e.preventDefault()
-        e.stopImmediatePropagation()
-        enterNav()
-        return
-      }
+      const immersiveCmd = !nav && (key === 'ArrowLeft' || key === 'ArrowRight' || key === 'ArrowUp' || key === 'ArrowDown')
+      // 沉浸状态下方向键只调进度/亮度，不把控制条唤出来；其他进入按钮选择的情况正常续命闲置计时
+      if (!immersiveCmd) window.dispatchEvent(new Event('mx:player-wake'))
+      // 电视遥控器只有上下左右、OK、主页、返回：媒体键/菜单键/M 键等一律不响应
       if (!nav) {
-        // 退出选择模式后，方向键/确定键重新唤回按钮选择，不做快进/音量/切集
-        if (DIR[key] || key === 'Enter' || key === ' ' || key === 'Spacebar') {
+        if (key === 'ArrowLeft' || key === 'ArrowRight') {
           e.preventDefault()
           e.stopImmediatePropagation()
-          enterNav()
+          if (e.repeat) return
+          startTvSeek(key)
           return
         }
-        if (key === 'MediaPlayPause' || code === 85 || code === 179) {
+        if (key === 'ArrowUp' || key === 'ArrowDown') {
           e.preventDefault()
           e.stopImmediatePropagation()
-          togglePlayback(artRef.current)
+          if (e.repeat) return
+          startTvBright(key)
+          return
+        }
+        if (key === 'Enter') {
+          e.preventDefault()
+          e.stopImmediatePropagation()
+          if (e.repeat) return
+          enterNav()
+          return
         }
         return
       }
@@ -3565,8 +3983,37 @@ export function Player(): JSX.Element {
       if (DIR[key]) {
         e.preventDefault()
         e.stopImmediatePropagation()
+        const activeEl = document.activeElement as HTMLElement | null
+        // 焦点在进度条拖点上：左右键按总时长 5% 拖动进度，焦点不动；上下键走通用几何导航
+        if (activeEl && activeEl.matches?.('.art-progress-indicator')) {
+          if (key === 'ArrowLeft' || key === 'ArrowRight') {
+            const a = artRef.current
+            const dur = a
+              ? Number.isFinite(a.video?.duration) && a.video.duration > 0
+                ? a.video.duration
+                : a.duration || 0
+              : 0
+            if (a && dur > 0) {
+              const dir = key === 'ArrowRight' ? 1 : -1
+              const step = Math.max(1, dur * 0.05)
+              const next = clampNum((a.currentTime || 0) + dir * step, 0, Math.max(0, dur - 0.2))
+              a.currentTime = next
+              const cur = Number.isFinite(a.currentTime) ? a.currentTime : 0
+              showNote(`${dir > 0 ? '快进' : '快退'} 5% · ${fmtTime(cur)} / ${fmtTime(dur)}`, 1600)
+            }
+            return
+          }
+        } else if (key === 'ArrowUp' && activeEl && activeEl.closest('.art-controls')) {
+          // 按钮行按「上」：优先把焦点送到进度条拖点（拖点随播放进度走，几何导航够不着）
+          const thumb = document.querySelector<HTMLElement>('.art-progress-indicator')
+          if (thumb && visible(thumb)) {
+            thumb.focus({ preventScroll: true })
+            syncTvFocusRing()
+            return
+          }
+        }
         // 焦点落在滑杆上时，左右键直接调节滑杆数值（弹幕设置面板在电视上也能用遥控调档）
-        const range = document.activeElement as HTMLInputElement | null
+        const range = activeEl as HTMLInputElement | null
         if (range && range.matches?.('input[type="range"]') && (key === 'ArrowLeft' || key === 'ArrowRight')) {
           const min = Number(range.min) || 0
           const max = Number(range.max) || 100
@@ -3599,7 +4046,7 @@ export function Player(): JSX.Element {
         moveFocusInScope(scope, DIR[key], PLAYER_SEL, scope.classList.contains('player-page') ? EXCLUDE : undefined)
         return
       }
-      if (key === 'Enter' || key === ' ' || key === 'Spacebar') {
+      if (key === 'Enter') {
         e.preventDefault()
         e.stopImmediatePropagation()
         if (e.repeat) return
@@ -3612,25 +4059,110 @@ export function Player(): JSX.Element {
       }
     }
     const onBack = (e: Event): void => {
+      clearTvHolds()
       if (!tvNavRef.current) return
-      if (overlay()) return
-      e.preventDefault()
+      // 返回键不是 DOM keydown，手动续命闲置计时，避免刚关掉浮层就被 3.4s 闲置退出抢走焦点
+      window.dispatchEvent(new Event('mx:player-wake'))
+      // 逐级返回：关当前浮层，并把焦点送回打开它的底栏按钮或上一级面板里的原按钮
+      if (skipMenu) {
+        e.preventDefault()
+        armTvFocusReturn('.art-control-mxFwd80')
+        setSkipMenu(false)
+        return
+      }
+      if (dlOpen) {
+        e.preventDefault()
+        if (!dlBusy) {
+          armTvFocusReturn('.art-control-mxDl')
+          setDlOpen(false)
+        }
+        return
+      }
+      if (dmFind) {
+        e.preventDefault()
+        setDmFind(false)
+        setDmPanel(true)
+        armTvFocusReturn('.dmx-find')
+        return
+      }
+      if (subPanel) {
+        e.preventDefault()
+        setSubPanel(false)
+        setGearOpen(true)
+        armTvFocusReturn('.pgp-extra .btn-primary')
+        return
+      }
+      if (gearOpen) {
+        e.preventDefault()
+        armTvFocusReturn('.player-gear-btn')
+        setGearOpen(false)
+        return
+      }
+      if (dmPanel) {
+        e.preventDefault()
+        armTvFocusReturn('.art-control-mxDmSet')
+        setDmPanel(false)
+        return
+      }
+      if (drawer) {
+        e.preventDefault()
+        armTvFocusReturn('.art-control-mxEp')
+        setDrawer(false)
+        return
+      }
+      if (overlay()) {
+        // 兜底：状态变量与浮层 DOM 失步时，把所有浮层状态一次性关掉，别把返回键吞成死循环
+        e.preventDefault()
+        setSkipMenu(false)
+        setDlOpen(false)
+        setDmFind(false)
+        setSubPanel(false)
+        setGearOpen(false)
+        setDmPanel(false)
+        setDrawer(false)
+        return
+      }
+      // 退出按钮选择模式，但不 preventDefault：放行给上层 __mxBack 去 navigate，
+      // 让返回键一次就退出播放页，而不是「只关控制条、再按一次才退出」
       exitNav()
     }
     const onTvIdleExit = (): void => {
+      clearTvHolds()
       if (overlay()) return
       exitNav()
     }
+    const onKeyUp = (e: KeyboardEvent): void => {
+      if (!heldSeekKey && !heldBrightKey) return
+      const code = e.keyCode || e.which || 0
+      let key = e.key
+      if (code === 37) key = 'ArrowLeft'
+      else if (code === 38) key = 'ArrowUp'
+      else if (code === 39) key = 'ArrowRight'
+      else if (code === 40) key = 'ArrowDown'
+      if (key === heldSeekKey) clearSeekHold()
+      else if (key === heldBrightKey) clearBrightHold()
+    }
+    const onWinBlur = (): void => clearTvHolds()
     window.addEventListener('keydown', onKeyDown, true)
+    window.addEventListener('keyup', onKeyUp, true)
+    window.addEventListener('blur', onWinBlur)
     window.addEventListener('mx:back', onBack)
     window.addEventListener('mx:tv-idle-exit', onTvIdleExit)
     return () => {
       window.removeEventListener('keydown', onKeyDown, true)
+      window.removeEventListener('keyup', onKeyUp, true)
+      window.removeEventListener('blur', onWinBlur)
       window.removeEventListener('mx:back', onBack)
       window.removeEventListener('mx:tv-idle-exit', onTvIdleExit)
+      clearTvHolds()
+      if (brightHudTimer) {
+        window.clearTimeout(brightHudTimer)
+        brightHudTimer = 0
+        setGestureHud((cur) => (cur?.kind === 'brightness' ? null : cur))
+      }
       clearOk()
     }
-  }, [drawer, tab, gearOpen, subPanel, dmPanel, dmFind, skipMenu, dlOpen, lineIndex])
+  }, [drawer, tab, gearOpen, subPanel, dmPanel, dmFind, skipMenu, dlOpen, dlBusy, lineIndex, showNote])
 
   /* TV 按钮选择模式：面板/抽屉打开、切换标签或关闭时，自动把焦点放到该作用域的首选按钮 */
   useEffect(() => {
@@ -3657,13 +4189,28 @@ export function Player(): JSX.Element {
       }
       const scope = ov ?? document.querySelector<HTMLElement>('.player-page')
       if (!scope) return
+      // 返回键/关闭按钮刚关掉浮层时，优先把焦点还给指定的来源按钮或上一级面板按钮
+      const pending = tvPendingFocusRef.current
+      if (pending) {
+        tvPendingFocusRef.current = null
+        const target = document.querySelector<HTMLElement>(pending)
+        if (target && visible(target)) {
+          if (pending === '.player-gear-btn') tvGearKeepRef.current = true
+          target.focus({ preventScroll: true })
+          target.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+          return
+        }
+      }
       const active = document.activeElement as HTMLElement | null
+      if (active && active !== document.body && !(active.classList.contains('player-gear-btn') && !ov)) {
+        tvGearKeepRef.current = false
+      }
       if (active && active !== document.body && scope.contains(active) && visible(active)) {
         const r = active.getBoundingClientRect()
         const onScreen = r.bottom > 1 && r.top < innerHeight - 1 && r.right > 1 && r.left < innerWidth - 1
         if (onScreen && !active.closest('.drawer:not(.open)') && active.matches(TV_PLAYER_FOCUS_SEL)) {
           // 视频还没就绪时曾临时把焦点落到齿轮按钮兜底；底栏出来后自动挪回播放键
-          const gearFallback = !ov && active.classList.contains('player-gear-btn')
+          const gearFallback = !ov && active.classList.contains('player-gear-btn') && !tvGearKeepRef.current
           if (!gearFallback) return
           active.blur()
         }
@@ -3838,7 +4385,7 @@ export function Player(): JSX.Element {
       />
 
       <div className="player-top">
-        <button type="button" className="player-back" title="返回（Esc）" onClick={() => navigate(-1)}>
+        <button type="button" className="player-back" title="返回（Esc）" onClick={exitPlayer}>
           <Icon name="left" size={20} />
         </button>
         <div className="player-title">
@@ -3879,21 +4426,34 @@ export function Player(): JSX.Element {
         ) : null}
       </div>
 
+      {tvMode && statsOn ? <TvPlayerStats art={art} opacity={statsPct / 100} /> : null}
+
       {tvHint ? (
-        <div className="tv-player-hint">遥控器方向键选择按钮 · 确定键执行 · 返回键退出选择</div>
+        <div className="tv-player-hint">沉浸时：长按左右快进/快退 · 上下调亮度 · 按确定键选择按钮</div>
       ) : null}
 
       {skipMenu ? (
         <div
           className="dms-mask"
           onMouseDown={(e) => {
-            if (e.target === e.currentTarget) setSkipMenu(false)
+            if (e.target === e.currentTarget) {
+              armTvFocusReturn('.art-control-mxFwd80')
+              setSkipMenu(false)
+            }
           }}
         >
           <div className="dms-panel skip-panel" role="dialog" aria-label="片头片尾跳过点">
             <div className="dms-head">
               <span>片头 / 片尾跳过点</span>
-              <button type="button" className="dms-x" onClick={() => setSkipMenu(false)} title="关闭">
+              <button
+                type="button"
+                className="dms-x"
+                onClick={() => {
+                  armTvFocusReturn('.art-control-mxFwd80')
+                  setSkipMenu(false)
+                }}
+                title="关闭"
+              >
                 <Icon name="close" size={13} />
               </button>
             </div>
@@ -3938,13 +4498,26 @@ export function Player(): JSX.Element {
         <div
           className="dms-mask"
           onMouseDown={(e) => {
-            if (e.target === e.currentTarget) setDmFind(false)
+            if (e.target === e.currentTarget) {
+              armTvFocusReturn('.dmx-find')
+              setDmFind(false)
+              setDmPanel(true)
+            }
           }}
         >
           <div className="dms-panel" role="dialog" aria-label="手动搜索弹幕">
             <div className="dms-head">
               <span>手动找弹幕</span>
-              <button type="button" className="dms-x" onClick={() => setDmFind(false)} title="关闭">
+              <button
+                type="button"
+                className="dms-x"
+                onClick={() => {
+                  armTvFocusReturn('.dmx-find')
+                  setDmFind(false)
+                  setDmPanel(true)
+                }}
+                title="关闭"
+              >
                 <Icon name="close" size={13} />
               </button>
             </div>
@@ -4023,7 +4596,15 @@ export function Player(): JSX.Element {
           </div>
           <div className="dmx-head">
             <span>弹幕设置</span>
-            <button type="button" className="dmx-close" onClick={() => setDmPanel(false)} title="关闭">
+            <button
+              type="button"
+              className="dmx-close"
+              onClick={() => {
+                armTvFocusReturn('.art-control-mxDmSet')
+                setDmPanel(false)
+              }}
+              title="关闭"
+            >
               <Icon name="close" size={13} />
             </button>
           </div>
@@ -4223,7 +4804,10 @@ export function Player(): JSX.Element {
         <div
           className="dl-mask"
           onClick={() => {
-            if (!dlBusy) setDlOpen(false)
+            if (!dlBusy) {
+              armTvFocusReturn('.art-control-mxDl')
+              setDlOpen(false)
+            }
           }}
         >
           <div
@@ -4245,7 +4829,10 @@ export function Player(): JSX.Element {
                 className="dl-modal-close"
                 aria-label="关闭"
                 disabled={dlBusy}
-                onClick={() => setDlOpen(false)}
+                onClick={() => {
+                  armTvFocusReturn('.art-control-mxDl')
+                  setDlOpen(false)
+                }}
               >
                 <Icon name="close" size={18} />
               </button>
@@ -4321,7 +4908,15 @@ export function Player(): JSX.Element {
             <div className="dl-modal-foot">
               <span className="muted">下载后可到「我的下载」离线播放</span>
               <div className="dl-modal-actions">
-                <button type="button" className="btn" disabled={dlBusy} onClick={() => setDlOpen(false)}>
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={dlBusy}
+                  onClick={() => {
+                    armTvFocusReturn('.art-control-mxDl')
+                    setDlOpen(false)
+                  }}
+                >
                   取消
                 </button>
                 <button
@@ -4342,11 +4937,17 @@ export function Player(): JSX.Element {
       <button
         type="button"
         className={`player-gear-btn${gearOpen ? ' open' : ''}`}
-        aria-label="播放按钮设置"
-        title="播放按钮设置"
+        aria-label="播放设置"
+        title="播放设置"
         onClick={(e) => {
           e.stopPropagation()
-          setGearOpen((v) => !v)
+          if (gearOpen) {
+            armTvFocusReturn('.player-gear-btn')
+            setGearOpen(false)
+          } else {
+            tvGearKeepRef.current = false
+            setGearOpen(true)
+          }
           setDrawer(false)
           setDmPanel(false)
         }}
@@ -4358,15 +4959,74 @@ export function Player(): JSX.Element {
           className="player-gear-panel"
           onClick={(e) => e.stopPropagation()}
           role="dialog"
-          aria-label="播放按钮设置"
+          aria-label="播放设置"
         >
           <div className="pgp-head">
-            <span>播放按钮设置</span>
-            <button type="button" className="dms-x" onClick={() => setGearOpen(false)} aria-label="关闭">
+            <span>播放设置</span>
+            <button
+              type="button"
+              className="dms-x"
+              onClick={() => {
+                armTvFocusReturn('.player-gear-btn')
+                setGearOpen(false)
+              }}
+              aria-label="关闭"
+            >
               <Icon name="close" size={13} />
             </button>
           </div>
-          <div className="pgp-sub">点一下勾选/取消，控制底部控制条是否显示；播放、上一集、下一集固定保留。</div>
+          <div className="pgp-sub">控制顶部实时信息悬浮栏和底部控制条是否显示；播放、下一集固定保留。</div>
+          {tvMode ? (
+            <>
+              <div className="pgp-section-title">顶部悬浮栏</div>
+              <div className="pgp-stats-box">
+                <button
+                  type="button"
+                  className={`pgp-item pgp-stats-toggle${statsOn ? ' on' : ''}`}
+                  onClick={() => updateSettings({ playerStats: !statsOn })}
+                  aria-pressed={statsOn}
+                  title={statsOn ? '点击隐藏顶部实时信息悬浮栏' : '点击显示顶部实时信息悬浮栏'}
+                >
+                  <span className="pgp-check">{statsOn ? <Icon name="check" size={12} /> : null}</span>
+                  <span className="pgp-text">
+                    <b>显示顶部信息悬浮栏</b>
+                    <i>帧数 · 码率 · 分辨率 · 缓冲 · 网速</i>
+                  </span>
+                </button>
+                <div className="pgp-range-row">
+                  <span className="pgp-range-label">不透明度</span>
+                  <input
+                    type="range"
+                    min={5}
+                    max={100}
+                    step={5}
+                    value={statsPct}
+                    onChange={(e) => updateSettings({ playerStatsOpacity: Number(e.target.value) / 100 })}
+                    aria-label="顶部悬浮栏不透明度"
+                  />
+                  <b className="pgp-range-val">{statsPct}%</b>
+                </div>
+              </div>
+              <div className="pgp-section-title">左右键快进 / 快退</div>
+              <div className="pgp-seek-box">
+                <div className="pgp-seek-row" role="group" aria-label="左右键快进快退步长">
+                  {TV_SEEK_OPTIONS.map((sec) => (
+                    <button
+                      type="button"
+                      key={sec}
+                      className={`pgp-seek-opt${tvSeekSec === sec ? ' on' : ''}`}
+                      onClick={() => updateSettings({ tvSeekSec: sec })}
+                      aria-pressed={tvSeekSec === sec}
+                      title={`左右键单按/长按快进快退 ${tvSeekLabel(sec)}`}
+                    >
+                      {tvSeekLabel(sec)}
+                    </button>
+                  ))}
+                </div>
+                <div className="pgp-seek-hint">单按或长按左右方向键，都按这个步长快进 / 快退</div>
+              </div>
+            </>
+          ) : null}
           <div className="pgp-section-title">底栏按钮</div>
           <div className="pgp-list pgp-grid">
             {ctrlItemsFor(tvMode).map((it) => {
@@ -4404,6 +5064,7 @@ export function Player(): JSX.Element {
               type="button"
               className="btn btn-sm btn-primary"
               onClick={() => {
+                tvGearKeepRef.current = false
                 setGearOpen(false)
                 setSubPanel(true)
               }}
@@ -4420,13 +5081,26 @@ export function Player(): JSX.Element {
           role="dialog"
           aria-label="字幕与解码设置"
           onClick={(e) => {
-            if (e.target === e.currentTarget) setSubPanel(false)
+            if (e.target === e.currentTarget) {
+              armTvFocusReturn('.pgp-extra .btn-primary')
+              setSubPanel(false)
+              setGearOpen(true)
+            }
           }}
         >
           <div className="psp-card">
             <div className="dms-head">
               <span>字幕与解码</span>
-              <button type="button" className="dms-x" onClick={() => setSubPanel(false)} aria-label="关闭">
+              <button
+                type="button"
+                className="dms-x"
+                onClick={() => {
+                  armTvFocusReturn('.pgp-extra .btn-primary')
+                  setSubPanel(false)
+                  setGearOpen(true)
+                }}
+                aria-label="关闭"
+              >
                 <Icon name="close" size={13} />
               </button>
             </div>
@@ -4618,50 +5292,62 @@ export function Player(): JSX.Element {
         </div>
         <div className="drawer-head">
           <div className="drawer-title">
-            {tab === 'ep'
+            {isLocalPlay || tab === 'ep'
               ? `选集 · 共 ${currentLine?.episodes.length ?? 0} 集`
               : othersLoading
                 ? '换片源 · 正在搜索全部站点…'
                 : `换片源 · ${1 + others.length} 个站点`}
           </div>
-          <button type="button" className="drawer-x" aria-label="关闭" onClick={() => setDrawer(false)}>
+          <button
+            type="button"
+            className="drawer-x"
+            aria-label="关闭"
+            onClick={() => {
+              armTvFocusReturn('.art-control-mxEp')
+              setDrawer(false)
+            }}
+          >
             <Icon name="close" size={16} />
           </button>
         </div>
-        <div className="drawer-tabs">
-          <button
-            type="button"
-            className={tab === 'ep' ? 'on' : ''}
-            onClick={() => setTab('ep')}
-          >
-            选集
-          </button>
-          <button
-            type="button"
-            className={tab === 'src' ? 'on' : ''}
-            onClick={() => setTab('src')}
-          >
-            换片源
-          </button>
-        </div>
+        {!isLocalPlay ? (
+          <div className="drawer-tabs">
+            <button
+              type="button"
+              className={tab === 'ep' ? 'on' : ''}
+              onClick={() => setTab('ep')}
+            >
+              选集
+            </button>
+            <button
+              type="button"
+              className={tab === 'src' ? 'on' : ''}
+              onClick={() => setTab('src')}
+            >
+              换片源
+            </button>
+          </div>
+        ) : null}
 
-        {tab === 'ep' ? (
+        {isLocalPlay || tab === 'ep' ? (
           <>
-            <div className="drawer-lines">
-              <div className="drawer-label">线路</div>
-              <div className="chip-row drawer-line-row">
-                {lines.map((l, i) => (
-                  <button
-                    type="button"
-                    key={`${l.name}-${i}`}
-                    className={`chip${i === lineIndex ? ' active' : ''}`}
-                    onClick={() => switchLine(i)}
-                  >
-                    {lineLabel(l.name, i)}
-                  </button>
-                ))}
+            {!isLocalPlay ? (
+              <div className="drawer-lines">
+                <div className="drawer-label">线路</div>
+                <div className="chip-row drawer-line-row">
+                  {lines.map((l, i) => (
+                    <button
+                      type="button"
+                      key={`${l.name}-${i}`}
+                      className={`chip${i === lineIndex ? ' active' : ''}`}
+                      onClick={() => switchLine(i)}
+                    >
+                      {lineLabel(l.name, i)}
+                    </button>
+                  ))}
+                </div>
               </div>
-            </div>
+            ) : null}
             <div className="drawer-ep-head">
               <div className="drawer-label">分集</div>
               <div className="drawer-sort" role="group" aria-label="选集排序">
@@ -4787,7 +5473,15 @@ export function Player(): JSX.Element {
         )}
       </aside>
 
-      {drawer ? <div className="drawer-mask" onClick={() => setDrawer(false)} /> : null}
+      {drawer ? (
+        <div
+          className="drawer-mask"
+          onClick={() => {
+            armTvFocusReturn('.art-control-mxEp')
+            setDrawer(false)
+          }}
+        />
+      ) : null}
     </div>
   )
 }

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { useLocation, useNavigate } from 'react-router-dom'
 import qrcode from 'qrcode-generator'
 import { Icon } from '@/components/Icon'
 import { addSub, loadSubs, removeSub, syncAll, toast, toggleSub, updateSettings, useStore } from '@/store'
@@ -10,9 +11,10 @@ import {
 } from './tvSearchQr'
 
 export function TvSettings(): JSX.Element {
+  const location = useLocation()
+  const navigate = useNavigate()
   const subs = useStore((s) => s.subs)
   const settings = useStore((s) => s.settings)
-  const info = useStore((s) => s.info)
   const syncing = useStore((s) => s.syncing)
   const [url, setUrl] = useState('')
   const [name, setName] = useState('')
@@ -34,6 +36,8 @@ export function TvSettings(): JSX.Element {
   const qrReturnRef = useRef<HTMLElement | null>(null)
   const qrCloseRef = useRef<HTMLButtonElement>(null)
   const qrTimerRef = useRef<number | null>(null)
+  const qrAutoOpenedRef = useRef(false)
+  const qrFromPrevPageRef = useRef(false)
   const confirmCancelRef = useRef<HTMLButtonElement>(null)
   const confirmReturnRef = useRef<HTMLElement | null>(null)
 
@@ -133,6 +137,13 @@ export function TvSettings(): JSX.Element {
     setQrExpired(false)
     clearQrTimer()
     void stopTvSearchQr()
+    // 从 Emby 引导页等上一级页面跳来的扫码：关闭二维码后直接回到原页面，
+    // 不要停留在设置页里，避免多出一层返回
+    if (qrFromPrevPageRef.current) {
+      qrFromPrevPageRef.current = false
+      navigate(-1)
+      return
+    }
     if (back) {
       window.setTimeout(() => {
         if (!qrOpenRef.current && document.contains(back)) back.focus({ preventScroll: true })
@@ -153,10 +164,31 @@ export function TvSettings(): JSX.Element {
     setQrExpired(false)
     setQrUrl('')
     setQrImg('')
+    let embyUrl = ''
+    let embyUser = ''
+    let embyPass = ''
+    let embyKey = ''
+    try {
+      const nas = await window.api.nas.config()
+      if (nas.type === 'emby') {
+        embyUrl = nas.url || ''
+        embyUser = nas.username || ''
+        embyPass = nas.password || ''
+        embyKey = nas.token || ''
+      }
+    } catch {
+      /* ignore */
+    }
+    if (runId !== qrRunRef.current) return
+    if (!qrOpenRef.current) return
     const r = await startTvSettingsQr({
       tmdbKey: tmdbKey.trim(),
       subUrl: url.trim(),
-      subName: name.trim()
+      subName: name.trim(),
+      embyUrl,
+      embyUser,
+      embyPass,
+      embyKey
     })
     if (runId !== qrRunRef.current) return
     if (!qrOpenRef.current) {
@@ -185,34 +217,83 @@ export function TvSettings(): JSX.Element {
   }
 
   useEffect(() => {
+    const st = location.state as { openQr?: boolean } | null
+    if (!st?.openQr || qrAutoOpenedRef.current) return
+    qrAutoOpenedRef.current = true
+    qrFromPrevPageRef.current = true
+    const t = window.setTimeout(() => {
+      void openQr()
+    }, 180)
+    return () => window.clearTimeout(t)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  useEffect(() => {
     let disposed = false
     let handle: { remove: () => Promise<void> } | null = null
     void onTvSearchQrSettings((ev) => {
       if (!qrOpenRef.current) return
-      const key = String(ev.tmdbKey ?? '').trim()
-      const u = String(ev.subUrl ?? '').trim()
-      const n = String(ev.subName ?? '').trim()
-      updateSettings({ tmdbKey: key })
-      setTmdbKey(key)
-      if (ev.addedSub && u) {
-        setQrTip('已收到订阅，正在添加到电视…')
-        void addSub(u, n || undefined)
-          .then(() => {
-            setUrl('')
-            setName('')
-            setQrTip(`已保存 TMDB Key，并添加订阅${n ? `：${n}` : ''}`)
-            toast(`已添加订阅${n ? `：${n}` : ''}，可点右上角同步片单`)
-          })
-          .catch((err: Error) => {
-            setQrTip(`TMDB Key 已保存，但添加订阅失败：${err.message}`)
-            toast(`添加订阅失败：${err.message}`)
-          })
-      } else {
-        setUrl('')
-        setName('')
-        setQrTip(key ? 'TMDB Key 已保存到电视' : '已清空电视上的 TMDB Key')
-        toast(key ? 'TMDB Key 已保存，旧背景缓存会自动重新获取' : '已清空 TMDB Key')
-      }
+      void (async () => {
+        const key = String(ev.tmdbKey ?? '').trim()
+        const u = String(ev.subUrl ?? '').trim()
+        const n = String(ev.subName ?? '').trim()
+        const embyUrl = String(ev.embyUrl ?? '').trim()
+        const embyUser = String(ev.embyUser ?? '').trim()
+        const embyPass = String(ev.embyPass ?? '')
+        const embyKey = String(ev.embyKey ?? '').trim()
+        updateSettings({ tmdbKey: key })
+        setTmdbKey(key)
+        let embyNote = ''
+        try {
+          const cur = await window.api.nas.config()
+          if (embyUrl) {
+            if (
+              cur.type !== 'emby' ||
+              cur.url !== embyUrl ||
+              cur.username !== embyUser ||
+              cur.password !== embyPass ||
+              cur.token !== embyKey
+            ) {
+              await window.api.nas.setConfig({
+                type: 'emby',
+                url: embyUrl,
+                username: embyUser,
+                password: embyPass,
+                token: embyKey
+              })
+            }
+            embyNote = '，Emby 配置已保存'
+          } else if (cur.type === 'emby' && cur.url) {
+            await window.api.nas.setConfig({ type: 'emby', url: '', username: '', password: '', token: '' })
+            embyNote = '，已断开 Emby'
+          }
+        } catch {
+          /* ignore */
+        }
+        if (ev.addedSub && u) {
+          setQrTip('已收到订阅，正在添加到电视…')
+          void addSub(u, n || undefined)
+            .then(() => {
+              setUrl('')
+              setName('')
+              setQrTip(`已保存 TMDB Key${embyNote}，并添加订阅${n ? `：${n}` : ''}`)
+              toast(`已添加订阅${n ? `：${n}` : ''}，可点右上角同步片单`)
+            })
+            .catch((err: Error) => {
+              setQrTip(`TMDB Key 已保存${embyNote}，但添加订阅失败：${err.message}`)
+              toast(`添加订阅失败：${err.message}`)
+            })
+        } else {
+          setUrl('')
+          setName('')
+          setQrTip(key || embyNote ? `TMDB Key ${key ? '已保存到电视' : '保持不变'}${embyNote}` : '已清空电视上的 TMDB Key')
+          toast(
+            key || embyNote
+              ? `已保存到电视${embyNote ? '，Emby 配置已更新' : ''}`
+              : '已清空 TMDB Key'
+          )
+        }
+      })()
     }).then((h) => {
       if (disposed) void h?.remove()
       else handle = h
@@ -262,15 +343,61 @@ export function TvSettings(): JSX.Element {
           <h1>设置</h1>
         </div>
         <div className="tv-head-actions">
-          <button type="button" className="tv-btn small" data-tv-focus disabled={syncing} onClick={() => void syncAll()}>
+          <button
+            type="button"
+            className="tv-btn small"
+            data-tv-focus
+            aria-disabled={syncing}
+            onClick={() => {
+              if (!syncing) void syncAll()
+            }}
+          >
             <Icon name="refresh" size={18} />
             <span>{syncing ? '同步中…' : '同步全部订阅'}</span>
           </button>
-          <button type="button" className="tv-btn small" data-tv-focus disabled={checking} onClick={() => void runHealthCheck()}>
+          <button
+            type="button"
+            className="tv-btn small"
+            data-tv-focus
+            aria-disabled={checking}
+            onClick={() => {
+              if (!checking) void runHealthCheck()
+            }}
+          >
             <span>{checking ? '体检中…' : '站点体检'}</span>
           </button>
         </div>
       </div>
+
+      {health || runtime || healthErr || checking ? (
+        <div className="tv-health-panel">
+          <b>站点体检</b>
+          {runtime ? (
+            <small>
+              运行时：Java Spider {runtime.java.ok ? `可用 (${runtime.java.backend || 'android'})` : `不可用${runtime.java.error ? `（${runtime.java.error}）` : ''}`}；
+              Python {runtime.python.ok ? '可用' : '不可用'}；JS {runtime.js.ok ? '可用' : '不可用'}
+            </small>
+          ) : null}
+          {health ? (
+            <>
+              <small>
+                可用 {health.filter((x) => x.ok).length} / 共 {health.length} 站点（CMS / 网页规则 / Java Spider）
+              </small>
+              <div className="tv-health-list">
+                {health.map((h) => (
+                  <small key={h.id} className={h.ok ? 'ok' : 'bad'}>
+                    {h.ok ? '✓' : '✗'} {h.name}
+                    {h.kind ? ` · ${h.kind}` : ''} · {h.ms}ms
+                    {h.runtime ? ` · ${h.runtime}` : ''}
+                    {h.error ? ` · ${h.error.slice(0, 64)}${h.error.length > 64 ? '…' : ''}` : ''}
+                  </small>
+                ))}
+              </div>
+            </>
+          ) : null}
+          {healthErr ? <small className="bad">{healthErr}</small> : null}
+        </div>
+      ) : null}
 
       <div className="tv-settings-grid">
         <section className="tv-settings-section tv-settings-play">
@@ -306,6 +433,27 @@ export function TvSettings(): JSX.Element {
               onClick={() => updateSettings({ autoNext: !settings.autoNext })}
             >
               {settings.autoNext ? '已开启' : '已关闭'}
+            </button>
+          </div>
+          <div className="tv-setting-row">
+            <div>
+              <b>播放缓冲</b>
+              <small>源慢时调大更抗卡顿（提前多存一会儿）；档位越大越吃内存。</small>
+            </div>
+            <button
+              type="button"
+              className="tv-toggle on"
+              data-tv-focus
+              aria-label="切换播放缓冲秒数"
+              onClick={() => {
+                const opts = [30, 60, 120, 180]
+                const cur = Number(settings.bufferSec ?? 60)
+                const idx = opts.indexOf(cur)
+                const next = opts[(idx + 1) % opts.length]
+                updateSettings({ bufferSec: next, bufferSecMigrated: true })
+              }}
+            >
+              {Number(settings.bufferSec ?? 60)} 秒
             </button>
           </div>
         </section>
@@ -394,7 +542,14 @@ export function TvSettings(): JSX.Element {
                           跳过原因：{skipped.map((x) => `${x.name}（${x.disabledReason}）`).join('；')}
                         </small>
                       ) : null}
-                      {s.error ? <small className="tv-sub-skip">上次同步失败：{s.error}</small> : null}
+                      {s.error ? (
+                        <small className="tv-sub-skip">
+                          上次同步失败：
+                          {/unexpected token|json|syntaxerror/i.test(s.error)
+                            ? '源站返回内容格式异常，稍后重试或检查猫源地址'
+                            : s.error.slice(0, 160)}
+                        </small>
+                      ) : null}
                     </div>
                     <div className="tv-sub-actions">
                       <button
@@ -420,58 +575,6 @@ export function TvSettings(): JSX.Element {
             </div>
           )}
 
-          {health || runtime || healthErr || checking ? (
-            <div className="tv-health-panel">
-              <b>站点体检</b>
-              {runtime ? (
-                <small>
-                  运行时：Java Spider {runtime.java.ok ? `可用 (${runtime.java.backend || 'android'})` : `不可用${runtime.java.error ? `（${runtime.java.error}）` : ''}`}；
-                  Python {runtime.python.ok ? '可用' : '不可用'}；JS {runtime.js.ok ? '可用' : '不可用'}
-                </small>
-              ) : null}
-              {health ? (
-                <>
-                  <small>
-                    可用 {health.filter((x) => x.ok).length} / 共 {health.length} 站点（CMS / 网页规则 / Java Spider）
-                  </small>
-                  {health.map((h) => (
-                    <small key={h.id} className={h.ok ? 'ok' : 'bad'}>
-                      {h.ok ? '✓' : '✗'} {h.name}
-                      {h.kind ? ` · ${h.kind}` : ''} · {h.ms}ms
-                      {h.runtime ? ` · ${h.runtime}` : ''}
-                      {h.error ? ` · ${h.error}` : ''}
-                    </small>
-                  ))}
-                </>
-              ) : null}
-              {healthErr ? <small className="bad">{healthErr}</small> : null}
-            </div>
-          ) : null}
-
-          <div className="tv-sub-guide">
-            <div>
-              <b>订阅源与设置填写说明</b>
-              <p>
-                设置页里所有需要打字的输入项（TMDB Key、订阅地址、订阅名称）都改由手机扫码填写：遥控器选中任意输入框或「扫码填写」会弹出二维码，手机在同一页填完并保存，电视自动写入设置并添加订阅。支持苹果 CMS、M3U、TVBox 与直播源；添加后如果首页或搜索没有内容，点右上角「同步全部订阅」再拉一次片单。
-              </p>
-            </div>
-            <div className="tv-sub-guide-steps">
-              <span><i>1</i>遥控器选中输入框，弹出二维码</span>
-              <span><i>2</i>手机扫码，同页填写全部设置并保存</span>
-              <span><i>3</i>回电视点「同步全部订阅」</span>
-            </div>
-          </div>
-        </section>
-
-        <section className="tv-settings-section tv-settings-about tv-about">
-          <div className="tv-section-head">
-            <span>关于</span>
-          </div>
-          <div className="tv-about-line">
-            <b>MovieSMX TV</b>
-            <span>版本 {info?.version || '1.3.5'}</span>
-            <span>独立电视端包名：cn.sunmanxu.moviesmx.tv</span>
-          </div>
         </section>
       </div>
 
@@ -506,7 +609,7 @@ export function TvSettings(): JSX.Element {
                 <p className="tv-qr-desc">二维码有效期为 10 分钟，请重新生成后再扫一次。</p>
               ) : (
                 <p className="tv-qr-desc">
-                  手机连接同一 Wi-Fi，用相机或浏览器扫码；在同一个页面里填写 TMDB Key、订阅地址和名称，点「保存到电视」后会自动保存并添加订阅。
+                  手机连接同一 Wi-Fi，用相机或浏览器扫码；在同一个页面里填写 TMDB Key、订阅地址和名称，或 Emby 服务器地址与账号，点「保存到电视」后会自动保存并添加订阅。
                 </p>
               )}
               {qrUrl && !qrError && !qrExpired ? <div className="tv-qr-url">{qrUrl}</div> : null}
