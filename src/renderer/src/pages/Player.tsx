@@ -230,6 +230,40 @@ function readStoredBrightness(): number {
   return 1
 }
 
+/**
+ * 「播放器最近还有没有加载动静」：挂在 art 实例上的时间戳。
+ * hls.js 的清单 / 分片事件、原生加载器的在途心跳、video 元素的 progress 事件都会刷新它，
+ * 起播 3 秒快速换源用它区分「慢源」和「死源」——有动静就再等一轮，别把慢源当播不了切走。
+ */
+function touchLoadActivity(art: unknown): void {
+  if (!art) return
+  try {
+    ;(art as { __mxLoadAt?: number }).__mxLoadAt = Date.now()
+  } catch {
+    /* ignore */
+  }
+}
+
+function lastLoadActivity(art: unknown): number {
+  const t = (art as { __mxLoadAt?: number } | null)?.__mxLoadAt
+  return typeof t === 'number' && Number.isFinite(t) ? t : 0
+}
+
+/** video 已缓冲到的最远位置（秒）：所有 buffered 区间里最大的 end */
+function bufferedEndOf(v: HTMLVideoElement): number {
+  let end = 0
+  try {
+    const ranges = v.buffered
+    for (let i = 0; i < ranges.length; i++) {
+      const e = ranges.end(i)
+      if (Number.isFinite(e) && e > end) end = e
+    }
+  } catch {
+    /* ignore */
+  }
+  return end
+}
+
 /** m3u8 走 hls.js，并带上 Referer（不少 CDN 会校验来源） */
 function hlsLoader(
   referer?: string,
@@ -252,7 +286,7 @@ function hlsLoader(
     const local = Boolean(opts?.local)
     const soft = opts?.decodeMode === 'sw'
     // 本地缓存走 WebView 默认加载器；hls.js 会按 userConfig 覆盖默认配置，不能显式传 loader: undefined
-    const nativeLoader = local ? undefined : makeNativeLoader(referer, extraHeaders)
+    const nativeLoader = local ? undefined : makeNativeLoader(referer, extraHeaders, () => touchLoadActivity(art))
     const hls = new Hls({
       // 缓冲拉大：慢源只有两三百 KB/s 时，30 秒缓冲一抖就见底；提前多存一点才能把卡顿吸收掉
       maxBufferLength: bufSec,
@@ -297,6 +331,15 @@ function hlsLoader(
     hls.loadSource(url)
     hls.attachMedia(video)
     host.__hls = hls
+
+    // 清单 / 分片只要有动静就记一笔：起播 3 秒快速换源判断「这 3 秒有没有加载进展」用
+    const markLoadActivity = (): void => touchLoadActivity(art)
+    hls.on(Hls.Events.MANIFEST_LOADING, markLoadActivity)
+    hls.on(Hls.Events.MANIFEST_PARSED, markLoadActivity)
+    hls.on(Hls.Events.LEVEL_LOADED, markLoadActivity)
+    hls.on(Hls.Events.FRAG_LOADING, markLoadActivity)
+    hls.on(Hls.Events.FRAG_LOADED, markLoadActivity)
+    hls.on(Hls.Events.FRAG_BUFFERED, markLoadActivity)
 
     // 不再强制锁最高码率档：交给 hls.js ABR 按实测带宽自动选档/降档，
     // 带宽不够时自动降到能流畅的档，而不是死磕最高档卡住
@@ -1955,7 +1998,12 @@ export function Player(): JSX.Element {
     }
   }
 
-  /* 起播准备态（未出画面且未报错）且已有未试过的绿色可播候选：3 秒还没出画面就切第一条绿色源 */
+  /*
+   * 起播准备态（未出画面且未报错）且已有未试过的绿色可播候选：每 3 秒看一轮。
+   * 只有「这一轮里一点加载进展都没有」才切到第一条绿色源——慢源不是死源：
+   * 只要播放器最近 3 秒仍有加载进展（缓冲变长 / readyState 提高 / 播放位置前进 / 3 秒内还有加载动静），
+   * 或者已经读到元数据（readyState ≥ 1，说明地址是活的、只是慢），就继续等下一轮，不切走。
+   */
   useEffect(() => {
     if (!tvMode) return
     if (startAutoTimerRef.current) {
@@ -1970,24 +2018,51 @@ export function Player(): JSX.Element {
       ({ c, info }) => info?.status === 'ok' && c.key !== cur && !triedRoutesRef.current.has(c.key)
     )
     if (!green) return
-    startAutoTimerRef.current = window.setTimeout(() => {
-      startAutoTimerRef.current = 0
-      if (startedRef.current || errorRef.current) return
-      // React 的 started 状态可能比真实画面晚一拍：直接看 video 是否已经出画面，避免刚播起来就被切走
-      const vNow = artRef.current?.video
-      if (
-        playbackIsHealthy() ||
-        (vNow && !vNow.paused && !vNow.ended && !vNow.error && vNow.readyState >= 2)
-      ) {
-        return
-      }
-      const nowRoute = routeRef.current
-      const nowCur = routeKeyOf(nowRoute.siteId, nowRoute.vodId, nowRoute.lineIndex, nowRoute.epIndex)
-      if (autoTriggeredRef.current.has(nowCur)) return
-      const pick = pickGreenUntried()
-      if (!pick) return
-      autoSwitchToGreen(pick, '起播 3 秒还没出画面')
-    }, 3000)
+
+    type LoadMark = { bufEnd: number; rs: number; t: number }
+    const sample = (v: HTMLVideoElement): LoadMark => ({
+      bufEnd: bufferedEndOf(v),
+      rs: v.readyState,
+      t: Number.isFinite(v.currentTime) ? v.currentTime : 0
+    })
+    /** 每一轮开始时记一次水位线，下一轮拿它对比「这 3 秒有没有进展」 */
+    let mark: LoadMark | null = null
+    const arm = (): void => {
+      const v0 = artRef.current?.video
+      mark = v0 ? sample(v0) : null
+      startAutoTimerRef.current = window.setTimeout(() => {
+        startAutoTimerRef.current = 0
+        if (startedRef.current || errorRef.current) return
+        // React 的 started 状态可能比真实画面晚一拍：直接看 video 是否已经出画面，避免刚播起来就被切走
+        const vNow = artRef.current?.video
+        if (
+          playbackIsHealthy() ||
+          (vNow && !vNow.paused && !vNow.ended && !vNow.error && vNow.readyState >= 2)
+        ) {
+          return
+        }
+        if (vNow && !vNow.error) {
+          const now = sample(vNow)
+          const hasMeta = now.rs >= 1
+          const recentActivity = Date.now() - lastLoadActivity(artRef.current) <= 3000
+          const grew =
+            !!mark &&
+            (now.bufEnd > mark.bufEnd + 0.05 || now.rs > mark.rs || now.t > mark.t + 0.05)
+          if (hasMeta || recentActivity || grew) {
+            // 还在加载 / 已读到元数据 / 这一轮有进展：再等一轮
+            arm()
+            return
+          }
+        }
+        const nowRoute = routeRef.current
+        const nowCur = routeKeyOf(nowRoute.siteId, nowRoute.vodId, nowRoute.lineIndex, nowRoute.epIndex)
+        if (autoTriggeredRef.current.has(nowCur)) return
+        const pick = pickGreenUntried()
+        if (!pick) return
+        autoSwitchToGreen(pick, '起播 3 秒没有加载进展')
+      }, 3000)
+    }
+    arm()
     return () => {
       if (startAutoTimerRef.current) {
         window.clearTimeout(startAutoTimerRef.current)
@@ -3260,6 +3335,14 @@ export function Player(): JSX.Element {
           setSkipMenu(true)
         })
       }
+
+      // 视频元素侧的加载动静（直链 mp4 的下载进度、元数据 / 首帧到达都算；HLS 另有 hls.js 事件与原生加载器在途心跳）
+      const markVideoLoad = (): void => touchLoadActivity(art)
+      art.on('video:loadstart', markVideoLoad)
+      art.on('video:progress', markVideoLoad)
+      art.on('video:loadedmetadata', markVideoLoad)
+      art.on('video:loadeddata', markVideoLoad)
+      art.on('video:canplay', markVideoLoad)
 
       art.on('video:timeupdate', () => save())
       art.on('video:pause', () => save(true))

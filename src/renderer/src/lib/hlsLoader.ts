@@ -48,7 +48,12 @@ type LoaderStatsLike = {
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const BaseLoader = (Hls.DefaultConfig?.loader ?? class {}) as unknown as new (...args: any[]) => any
 
-function createLoader(referer?: string, extraHeaders?: Record<string, string>): unknown {
+function createLoader(
+  referer?: string,
+  extraHeaders?: Record<string, string>,
+  /** 请求期间定时回调：告诉播放器「还在加载」（起播快速换源靠它区分慢源和死源） */
+  onActivity?: () => void
+): unknown {
   return class NativeHttpLoader extends BaseLoader {
     load(context: LoaderContextLike, config: unknown, callbacks: LoaderCallbacksLike): void {
       const headers: Record<string, string> = {}
@@ -71,8 +76,23 @@ function createLoader(referer?: string, extraHeaders?: Record<string, string>): 
         stats.loading.end = 0
       }
 
+      // 原生层整包返回、中途没有字节进度可报：请求还在飞的时候每秒报一次「仍在加载」，
+      // 让上层知道播放器最近 3 秒还有加载动静，不会把慢源当成死源切走
+      let beat = 0
+      const stopBeat = (): void => {
+        if (beat) {
+          window.clearInterval(beat)
+          beat = 0
+        }
+      }
+      if (onActivity) {
+        onActivity()
+        beat = window.setInterval(onActivity, 1000)
+      }
+
       httpBufferInfo(context.url, { headers, timeout })
         .then(({ data: buf, url: finalUrl }) => {
+          stopBeat()
           const endedAt = performance.now()
           const bytes = buf.byteLength
           const elapsedMs = Math.max(1, endedAt - startedAt)
@@ -114,6 +134,7 @@ function createLoader(referer?: string, extraHeaders?: Record<string, string>): 
           )
         })
         .catch((err) => {
+          stopBeat()
           console.error('[hlsLoader] 请求失败', context.url, err)
           const cur = (this as unknown as { stats: LoaderStatsLike | null }).stats
           if (cur) {
@@ -133,8 +154,9 @@ function createLoader(referer?: string, extraHeaders?: Record<string, string>): 
 /** 只有在安卓 App 里才替换；桌面/浏览器返回 undefined，用 hls.js 默认加载器 */
 export function makeNativeLoader(
   referer?: string,
-  extraHeaders?: Record<string, string>
+  extraHeaders?: Record<string, string>,
+  onActivity?: () => void
 ): typeof Hls.DefaultConfig.loader | undefined {
   if (!isNative) return undefined
-  return createLoader(referer, extraHeaders) as unknown as typeof Hls.DefaultConfig.loader
+  return createLoader(referer, extraHeaders, onActivity) as unknown as typeof Hls.DefaultConfig.loader
 }
